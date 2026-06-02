@@ -367,6 +367,7 @@ export interface Transfer {
     transfer_purpose?: TransferPurpose;
   };
   application_transfer_uuid: string;
+  payment_reference?: string;
   transfer_instructions:
     | OnRampWireInstructions
     | OnChainInstructions
@@ -441,6 +442,7 @@ export interface CreateTransferRequest {
   quote_id: string;
   on_behalf_of: string;
   application_transfer_uuid: string;
+  payment_reference?: string;
   source?: {
     payment_instrument?: PaymentInstrument;
   };
