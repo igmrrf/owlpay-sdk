@@ -160,7 +160,27 @@ export interface WalletRecord {
 
 // ─── Quote Types ──────────────────────────────────────────────────────────────
 
-export type PaymentMethod = "ON_CHAIN" | "WIRE" | "ACH_PULL" | "DEBIT_CARD";
+/**
+ * Payout rail for a quote. `POST /quotes` returns one quote per available rail,
+ * each with its own rate and fees, so this value is the rail the customer picks.
+ *
+ * RTP, DOMESTIC_WIRE, FEDWIRE and WIRE are verified against a live US->US
+ * response (2026-07-31). The remaining members apply to other corridors and
+ * funding paths.
+ */
+export type PaymentMethod =
+  | "ON_CHAIN"
+  | "ACH"
+  | "ACH_PULL"
+  | "DEBIT_CARD"
+  | "WIRE" // International Wire
+  | "DOMESTIC_WIRE"
+  | "FEDWIRE"
+  | "RTP"
+  | "FEDNOW";
+
+/** Unit for the `*_settlement_time_min` / `*_settlement_time_max` bounds. */
+export type SettlementTimeUnit = "MINUTES" | "DAYS";
 
 export interface QuoteRequest {
   source: {
@@ -208,6 +228,9 @@ export interface CustomerLimits {
 export interface QuoteItem {
   id: string;
   payment_method: PaymentMethod;
+  /** Human-facing rail name, e.g. "Fedwire", "Real-Time Payment (RTP)". */
+  payment_method_label: string;
+  routing_key: string;
   chain: string | null;
   source_country: string | null;
   destination_country: string | null;
@@ -215,15 +238,19 @@ export interface QuoteItem {
   source_currency: string;
   destination_amount: string;
   destination_currency: string;
-  destination_chain: string | null;
+  /** Omitted, not null, for fiat payouts. */
+  destination_chain?: string | null;
   exchange_rate: string;
   exchange_pair: string;
-  crypto_settlement_time_min: number | null;
-  crypto_settlement_time_max: number | null;
-  crypto_settlement_time_unit: "MINUTES" | null;
+  /** Omitted, not null, for fiat payouts. */
+  crypto_settlement_time_min?: number | null;
+  /** Omitted, not null, for fiat payouts. */
+  crypto_settlement_time_max?: number | null;
+  /** Omitted, not null, for fiat payouts. */
+  crypto_settlement_time_unit?: SettlementTimeUnit | null;
   fiat_settlement_time_min: number | null;
   fiat_settlement_time_max: number | null;
-  fiat_settlement_time_unit: "DAYS" | null;
+  fiat_settlement_time_unit: SettlementTimeUnit | null;
   source_type: "individual" | "business" | null;
   destination_type: "individual" | "business" | null;
   quote_expire_date: string;
