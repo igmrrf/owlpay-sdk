@@ -27,7 +27,7 @@ const { data: customer } = await sdk.customers.create({
   first_name: 'Alice',
   last_name: 'Smith',
   email: 'alice@example.com',
-  phone_country_code: '+1',
+  phone_country_code: 'US',
   phone_number: '5550001234',
   birth_date: '1990-01-15',
 });
@@ -59,7 +59,7 @@ const production = createOwlPaySDK('key', 'production');
 
 | Property | Description |
 |----------|-------------|
-| `sdk.customers` | Create and retrieve customers |
+| `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
 | `sdk.bankAccounts` | Link bank accounts via widget |
 | `sdk.cards` | Bind and manage debit cards |
 | `sdk.wallets` | Create and manage crypto wallets |
@@ -67,6 +67,45 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.transfers` | Initiate and track transfers |
 | `sdk.webhooks` | Manage webhook subscriptions |
 | `sdk.faucet` | Claim test USDC (sandbox only) |
+
+## Customers
+
+```ts
+// Individuals need first_name and last_name; businesses need company_name. Both need email.
+const { data: business } = await sdk.customers.create({
+  type: 'business',
+  company_name: 'Harbor Demo LLC',
+  email: 'finance@example.com',
+});
+
+// One page (the server sets the page size; read meta.per_page)
+const { data, links, meta } = await sdk.customers.list({ type: 'business', status: 'verified', page: 1 });
+
+// Every customer, page by page
+for await (const customer of sdk.customers.iterate({ status: 'verified' })) {
+  console.log(customer.uuid, customer.state);
+}
+
+// Or collect them into an array
+const all = await sdk.customers.listAll({ created_from: '2026-01-01' });
+
+// New agreement link (each call returns a new link)
+const { data: { agreement_link } } = await sdk.customers.getAgreementLink(business.uuid, {
+  redirect_url: 'https://example.com/onboarding-done',
+});
+
+// Delete (cannot be undone; later requests for this customer return 404)
+await sdk.customers.delete(business.uuid);
+```
+
+`list` filters: `type`, `status`, `email`, `created_from`, `created_to` (dates as `YYYY-MM-DD`) and `page`. Filters left `undefined` are not sent.
+
+Some Customer fields differ between OwlPay's API reference and its guides, so the SDK types them as optional:
+
+- The verification link may come back as `verification_link` or `kyc_link`. Read `customer.verification_link ?? customer.kyc_link`.
+- `state` (`not_started`, `in_progress`, `pending_review`, `verified`, `update_required`, `declined`, `suspended`) is documented in the guides only.
+- `first_name`, `last_name` and `birth_date` are `null` or absent for business customers.
+- `birth_date` is optional on create. The guides say individuals must send it; the reference says only KYC-delegated applications need it.
 
 ## Quote requirements
 
@@ -78,6 +117,18 @@ const schema = await sdk.quotes.getRequirements(quotes[0]!.id);
 ```
 
 ## Pagination
+
+Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
+
+`sdk.customers` also has `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+
+The same walker is exported for your own list calls:
+
+```ts
+import { paginate, collectAll } from 'owlpay-sdk';
+
+const items = await collectAll(paginate((p) => sdk.customers.list(p), { type: 'individual' }));
+```
 
 `sdk.wallets.list()`, `sdk.wallets.getRecords()`, and `sdk.transfers.list()` accept optional pagination params:
 

@@ -103,6 +103,225 @@ describe('CustomersService', () => {
       expect(result).toEqual(fakeResponse);
     });
   });
+
+  // Builds one fake page of the list endpoint.
+  function page(items: unknown[], current: number, last: number | null, next: string | null) {
+    return {
+      data: items,
+      links: { first: '?page=1', last: last === null ? null : `?page=${last}`, prev: null, next },
+      meta: { current_page: current, from: 1, to: items.length, per_page: 2, path: '/api/v1/customers', last_page: last ?? undefined, total: 5 },
+    };
+  }
+
+  describe('list()', () => {
+    test('calls GET /api/v1/customers with no query when no params', async () => {
+      await service.list();
+
+      const [url, params] = mocks.mockGet.mock.calls[0] as [string, unknown];
+      expect(url).toBe('/api/v1/customers');
+      expect(params).toBeUndefined();
+    });
+
+    test('passes typed filters as strings and omits undefined ones', async () => {
+      await service.list({
+        type: 'business',
+        status: 'verified',
+        email: 'a@b.co',
+        created_from: '2026-01-01',
+        created_to: undefined,
+        page: 3,
+      });
+
+      const [, params] = mocks.mockGet.mock.calls[0] as [string, Record<string, string>];
+      expect(params).toEqual({
+        type: 'business',
+        status: 'verified',
+        email: 'a@b.co',
+        created_from: '2026-01-01',
+        page: '3',
+      });
+    });
+
+    test('returns the page resolved by the client', async () => {
+      const fake = page([{ uuid: 'c1' }], 1, 1, null);
+      mocks.mockGet.mockImplementation(() => Promise.resolve(fake));
+
+      expect(await service.list()).toEqual(fake as never);
+    });
+
+    test('propagates API errors', async () => {
+      mocks.mockGet.mockImplementation(() => Promise.reject(Object.assign(new Error('Unauthorized'), { status: 401 })));
+
+      await expect(service.list()).rejects.toThrow('Unauthorized');
+    });
+  });
+
+  describe('iterate() / listAll()', () => {
+    function serve(pages: Record<number, unknown>) {
+      mocks.mockGet.mockImplementation(((_url: string, params?: Record<string, string>) => {
+        const n = Number(params?.page ?? '1');
+        const p = pages[n];
+        return p ? Promise.resolve(p) : Promise.reject(new Error(`unexpected page ${n}`));
+      }) as never);
+    }
+
+    function requestedPages(): string[] {
+      return (mocks.mockGet.mock.calls as unknown as [string, Record<string, string>][]).map(([, p]) => p.page!);
+    }
+
+    test('walks pages via ?page= until links.next is null', async () => {
+      serve({
+        1: page([{ uuid: 'a' }, { uuid: 'b' }], 1, 3, '?page=2'),
+        2: page([{ uuid: 'c' }, { uuid: 'd' }], 2, 3, '?page=3'),
+        3: page([{ uuid: 'e' }], 3, 3, null),
+      });
+
+      const all = await service.listAll({ status: 'verified' });
+
+      expect(all.map((c) => c.uuid)).toEqual(['a', 'b', 'c', 'd', 'e']);
+      expect(requestedPages()).toEqual(['1', '2', '3']);
+      for (const [url, params] of mocks.mockGet.mock.calls as unknown as [string, Record<string, string>][]) {
+        expect(url).toBe('/api/v1/customers');
+        expect(params.status).toBe('verified');
+      }
+    });
+
+    test('does not assume a page size (pages of different lengths)', async () => {
+      serve({
+        1: page([{ uuid: 'a' }], 1, 2, '?page=2'),
+        2: page([{ uuid: 'b' }, { uuid: 'c' }, { uuid: 'd' }], 2, 2, null),
+      });
+
+      expect((await service.listAll()).length).toBe(4);
+    });
+
+    test('stops at meta.last_page even if links.next is set', async () => {
+      serve({
+        1: page([{ uuid: 'a' }], 1, 2, '?page=2'),
+        2: page([{ uuid: 'b' }], 2, 2, '?page=3'),
+      });
+
+      expect((await service.listAll()).length).toBe(2);
+      expect(requestedPages()).toEqual(['1', '2']);
+    });
+
+    test('works with simple pagination (no last_page/total/links.last)', async () => {
+      serve({
+        1: { data: [{ uuid: 'a' }], links: { first: '?page=1', prev: null, next: '?page=2' }, meta: { current_page: 1, from: 1, to: 1, per_page: 1 } },
+        2: { data: [{ uuid: 'b' }], links: { first: '?page=1', prev: '?page=1', next: null }, meta: { current_page: 2, from: 2, to: 2, per_page: 1 } },
+      });
+
+      expect((await service.listAll()).map((c) => c.uuid)).toEqual(['a', 'b']);
+    });
+
+    test('stops on an empty page', async () => {
+      serve({ 1: page([], 1, 5, '?page=2') });
+
+      expect(await service.listAll()).toEqual([]);
+      expect(requestedPages()).toEqual(['1']);
+    });
+
+    test('terminates on missing meta or links (malformed response)', async () => {
+      serve({ 1: { data: [{ uuid: 'a' }], links: { next: '?page=2' } } });
+      expect((await service.listAll()).length).toBe(1);
+
+      mocks.mockGet.mockClear();
+      serve({ 1: { data: [{ uuid: 'a' }], meta: { current_page: 1 } } });
+      expect((await service.listAll()).length).toBe(1);
+      expect(requestedPages()).toEqual(['1']);
+    });
+
+    test('terminates when the server ignores the page param', async () => {
+      // Always returns page 1 with a next link: would loop forever without the current_page check.
+      mocks.mockGet.mockImplementation(() => Promise.resolve(page([{ uuid: 'a' }], 1, null, '?page=2')));
+
+      expect((await service.listAll()).length).toBe(2);
+      expect(mocks.mockGet.mock.calls.length).toBe(2);
+    });
+
+    test('starts at params.page and does not mutate caller params', async () => {
+      serve({ 2: page([{ uuid: 'b' }], 2, 2, null) });
+      const params = { type: 'individual' as const, page: 2 };
+
+      const all = await service.listAll(params);
+
+      expect(all.map((c) => c.uuid)).toEqual(['b']);
+      expect(params).toEqual({ type: 'individual', page: 2 });
+    });
+
+    test('iterate() is lazy and yields across pages', async () => {
+      serve({
+        1: page([{ uuid: 'a' }], 1, 2, '?page=2'),
+        2: page([{ uuid: 'b' }], 2, 2, null),
+      });
+
+      const it = service.iterate();
+      expect(mocks.mockGet.mock.calls.length).toBe(0);
+      const seen: string[] = [];
+      for await (const c of it) {
+        seen.push(c.uuid);
+        if (seen.length === 1) expect(mocks.mockGet.mock.calls.length).toBe(1);
+      }
+      expect(seen).toEqual(['a', 'b']);
+    });
+
+    test('propagates an error from a later page', async () => {
+      serve({ 1: page([{ uuid: 'a' }], 1, 3, '?page=2') });
+
+      await expect(service.listAll()).rejects.toThrow('unexpected page 2');
+    });
+  });
+
+  describe('delete()', () => {
+    test('calls DELETE /api/v1/customers/{uuid}', async () => {
+      await service.delete('cus_abc');
+
+      expect(mocks.mockDelete.mock.calls.length).toBe(1);
+      const [url] = mocks.mockDelete.mock.calls[0] as unknown as [string];
+      expect(url).toBe('/api/v1/customers/cus_abc');
+    });
+
+    test('URL-encodes the uuid', async () => {
+      await service.delete('a/b?c');
+
+      const [url] = mocks.mockDelete.mock.calls[0] as unknown as [string];
+      expect(url).toBe('/api/v1/customers/a%2Fb%3Fc');
+    });
+
+    test('returns the value resolved by the client', async () => {
+      const fake = { message: 'The customer was deleted successfully.', data: null };
+      mocks.mockDelete.mockImplementation(() => Promise.resolve(fake) as never);
+
+      expect(await service.delete('cus_abc')).toEqual(fake);
+    });
+  });
+
+  describe('getAgreementLink()', () => {
+    test('POSTs to /api/v1/customers/{uuid}/agreement_link with an empty body by default', async () => {
+      await service.getAgreementLink('cus_abc');
+
+      const [url, body, opts] = mocks.mockPost.mock.calls[0] as [string, unknown, unknown];
+      expect(url).toBe('/api/v1/customers/cus_abc/agreement_link');
+      expect(body).toEqual({});
+      expect(opts).toEqual({});
+    });
+
+    test('sends redirect_url and the idempotency key', async () => {
+      await service.getAgreementLink('a/b', { redirect_url: 'https://example.com/done' }, 'idem-1');
+
+      const [url, body, opts] = mocks.mockPost.mock.calls[0] as [string, unknown, unknown];
+      expect(url).toBe('/api/v1/customers/a%2Fb/agreement_link');
+      expect(body).toEqual({ redirect_url: 'https://example.com/done' });
+      expect(opts).toEqual({ idempotencyKey: 'idem-1' });
+    });
+
+    test('returns the value resolved by the client', async () => {
+      const fake = { data: { agreement_link: 'https://harbor-sandbox.owlpay.com/agreements?uuid=agt_1' } };
+      mocks.mockPost.mockImplementation(() => Promise.resolve(fake) as never);
+
+      expect(await service.getAgreementLink('cus_abc')).toEqual(fake);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
