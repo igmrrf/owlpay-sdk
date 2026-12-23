@@ -66,9 +66,9 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.documents` | Upload, list and delete a customer's supporting documents |
 | `sdk.businessOnboarding` | Verify business customers (KYB) |
 | `sdk.individualOnboarding` | Verify individual customers in levels (graded KYC) |
-| `sdk.bankAccounts` | Link bank accounts via widget |
-| `sdk.cards` | Bind and manage debit cards |
-| `sdk.wallets` | Create, list and update crypto wallets |
+| `sdk.bankAccounts` | Link bank accounts via widget; sync, reconnect and unlink them |
+| `sdk.cards` | Bind, list and unlink cards |
+| `sdk.wallets` | Create, list, update and delete crypto wallets |
 | `sdk.quotes` | Get transfer quotes |
 | `sdk.transfers` | Initiate, track and cancel transfers; payments, refunds and confirmations; gasless off-ramp; read and answer RFIs |
 | `sdk.webhooks` | Manage webhook subscriptions |
@@ -240,6 +240,33 @@ await sdk.transfers.answerRfi(transfer.uuid, {
 - A `File` needs no `fileName`. For other inputs the SDK throws before sending when the name is missing.
 - Each file can be up to 20 MB (PDF, JPG, PNG, DOC or DOCX), and the question's `limit` can be stricter. The SDK does not check this. A rejected answer throws an `OwlPayAPIError` with status `422`; look for the reasons in `errors` and in `details` of the error `body`.
 
+## Bank accounts and cards
+
+```ts
+// Send the customer to the widget to link a bank account
+const { data: widget } = await sdk.bankAccounts.getWidgetUrl(customer.uuid, {
+  redirect_url: { success: 'https://example.com/linked', failed: 'https://example.com/failed' },
+});
+console.log(widget.widget_url);
+
+const { data: bankAccounts } = await sdk.bankAccounts.list(customer.uuid);
+for (const account of bankAccounts) console.log(account.id, account.name);
+
+// Start a sync. It runs in the background
+await sdk.bankAccounts.sync(customer.uuid);
+
+// The bank connection is broken: send the customer to a widget that reconnects it
+const { data: update } = await sdk.bankAccounts.getUpdateWidgetUrl(customer.uuid, 'clbacc_...');
+console.log(update.widget_url);
+
+// Unlink a bank account or a card
+await sdk.bankAccounts.unlink(customer.uuid, 'clbacc_...');
+await sdk.cards.unlink(customer.uuid, 'card_...');
+```
+
+- `unlink` throws an `OwlPayAPIError` with status `409` while a transfer that uses the bank account or card is not finished. `body.details.transfer_uuids` lists those transfers. Try again when they have finished.
+- Unlinking the last account of a bank connection removes the connection too. If the customer links the bank again, its accounts get new IDs.
+
 ## Wallets
 
 ```ts
@@ -259,6 +286,8 @@ await sdk.wallets.update(wallet.uuid, {
 for await (const w of sdk.wallets.iterate()) {
   console.log(w.uuid, w.address);
 }
+
+await sdk.wallets.delete(wallet.uuid);
 ```
 
 `meta_data` can only be set on create. `update` still accepts it so that existing code compiles, but does not send it.

@@ -972,6 +972,18 @@ export interface LinkedBankAccountsResponse {
   data: LinkedBankAccount[];
 }
 
+/** Confirms that a sync was started. Unlike most responses, it has no `data`. */
+export interface SyncBankAccountsResponse {
+  message: string;
+}
+
+/** Confirms that a bank account or a card was unlinked. */
+export interface UnlinkResponse {
+  message: string;
+  /** @remarks Sources disagree: a string in the schema of the API reference, always `null` in its text and the guides. */
+  data: null;
+}
+
 // ─── Card Types ───────────────────────────────────────────────────────────────
 
 export type CardStatus =

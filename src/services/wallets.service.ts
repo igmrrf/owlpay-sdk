@@ -72,6 +72,11 @@ export class WalletsService {
     );
   }
 
+  /** Delete a wallet. Harbor sends no response body, so this resolves to nothing. */
+  delete(uuid: string): Promise<void> {
+    return this.client.delete<void>(`/api/v1/wallets/${encodeURIComponent(uuid)}`);
+  }
+
   getBalances(uuid: string): Promise<{ data: WalletBalance[] }> {
     return this.client.get<{ data: WalletBalance[] }>(`/api/v1/wallets/${encodeURIComponent(uuid)}/balances`);
   }
