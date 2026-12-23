@@ -56,7 +56,7 @@ const sandbox    = createOwlPaySDK('key', 'sandbox');     // default
 const production = createOwlPaySDK('key', 'production');
 ```
 
-> **Note:** `sdk.faucet` and `sdk.transfers.simulatePaid/simulateCompleted` are sandbox-only and will throw if called against a production client.
+> **Note:** `sdk.faucet` and `sdk.transfers.simulatePaid/simulateSettled/simulateCompleted` are sandbox-only and will throw if called against a production client.
 
 ## Services
 
@@ -70,7 +70,7 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.cards` | Bind and manage debit cards |
 | `sdk.wallets` | Create, list and update crypto wallets |
 | `sdk.quotes` | Get transfer quotes |
-| `sdk.transfers` | Initiate and track transfers; read and answer RFIs |
+| `sdk.transfers` | Initiate, track and cancel transfers; payments, refunds and confirmations; gasless off-ramp; read and answer RFIs |
 | `sdk.webhooks` | Manage webhook subscriptions |
 | `sdk.faucet` | Claim test USDC or USDT (sandbox only) |
 | `sdk.lookups` | List accepted countries, subdivisions, industries, occupations, job titles and identity documents |
@@ -430,6 +430,71 @@ const matches = await sdk.transfers.listAll({ application_transfer_uuid: 'your-t
 ```
 
 `list` filters: `status`, `type`, `created_from`, `created_to` (dates as `YYYY-MM-DD`, inclusive), `application_transfer_uuid`, `on_behalf_of` and `page`. The page size is fixed by OwlPay.
+
+### Transfer actions
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+// Cancel an off-ramp or swap that has not received funds. Cannot be undone, and later deposits are not detected
+await sdk.transfers.cancel(transfer.uuid);
+
+// Payments: `type` decides which fields there are
+const { data: payments } = await sdk.transfers.listPayments(transfer.uuid);
+for (const payment of payments) {
+  if (payment.type === 'crypto') console.log(payment.amount, payment.sender_address, payment.tx_hash);
+  else console.log(payment.amount, payment.sender.name, payment.imad ?? payment.ach_trace_number);
+}
+
+const { data: refunds } = await sdk.transfers.listRefunds(transfer.uuid); // only OwlPay Support can start a refund
+console.log(refunds[0]?.status, refunds[0]?.tracking_number);
+
+// PDF of a completed transfer, as a Uint8Array. Throws a 422 when there is none
+await writeFile('confirmation.pdf', await sdk.transfers.getPaymentConfirmation(transfer.uuid));
+
+// New link for the recipient of a debit card payout. The old one stops working. Once every 5 minutes at most
+const { data: { card_binding_url } } = await sdk.transfers.reissueCardBinding(transfer.uuid);
+
+// Limits, chains, Travel Rule fields and RTP support
+const { data: onRampRoutes } = await sdk.transfers.getDepositSettings();
+const { data: chains } = await sdk.transfers.getSupportedChains(); // { withdraw: [...], deposit: [...] }
+const { data: { travel_rule } } = await sdk.transfers.getTravelRule(); // a JSON Schema
+const { data: rtp } = await sdk.transfers.checkRtpSupport('021000021');
+console.log(card_binding_url, onRampRoutes[0]?.source_amount.max, chains.withdraw, travel_rule.required, rtp.supported);
+
+// Sandbox only: skip the settlement of an ACH pull
+await sdk.transfers.simulateSettled(transfer.uuid);
+```
+
+`cancel` returns a `CancelledTransfer`, which is not assignable to `Transfer`: its payment details can be `null` or missing. The refund `status` and `refund_type` are open unions, because OwlPay can add values. You can compare them with a listed value, but that does not narrow the type, and TypeScript does not report a misspelled value. An exhaustive `switch` needs a `default` case.
+
+### Gasless off-ramp
+
+When a transfer was quoted with `gas_fee_payer: 'owlpay'`, the customer signs the payment and OwlPay broadcasts it and pays the gas. `scheme` tells what to sign:
+
+```ts
+import type { BroadcastGaslessRequest } from 'owlpay-sdk';
+
+const { data: instructions } = await sdk.transfers.getGaslessSigningInstructions(transfer.uuid);
+
+let request: BroadcastGaslessRequest;
+if (instructions.scheme === 'eip3009') {
+  const { domain, types, primary_type, message } = instructions.eip3009;
+  const authorization = { ...message, from: customerAddress }; // OwlPay's message has no `from`
+  const signature = await signTypedData({ domain, types, primaryType: primary_type, message: authorization });
+  request = { chain: instructions.chain, authorization, signature };
+} else {
+  request = { chain: instructions.chain, transaction: await signSolanaTransaction(instructions.svm) }; // base64
+}
+
+const broadcast = await sdk.transfers.broadcastGasless(transfer.uuid, request); // moves money
+if (broadcast.message === undefined) console.log(broadcast.data.transaction_hash);
+else console.log('Outcome not known yet:', broadcast.message); // do not sign again, follow the transfer status
+```
+
+`signTypedData` and `signSolanaTransaction` stand for your wallet library. Send every number in `authorization` as a decimal string, not as a `bigint`.
+
+Ask the customer to sign again only after an `OwlPayAPIError` with code `3097`, which means that nothing was sent. If you pass your own idempotency key, use a new one for the new signature. After code `3092` or `2004`, a timeout, a network error or a `5xx`, the payment may already be on chain: do not sign again, and follow the transfer status.
 
 ## Lookups
 
