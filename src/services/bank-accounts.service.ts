@@ -48,9 +48,9 @@ export class BankAccountsService {
   }
 
   /**
-   * Get the URL of the widget where the customer reconnects a broken bank connection. To link a new bank account, use
-   * {@link BankAccountsService.getWidgetUrl}.
-   * @param accountId - `id` of a linked bank account that uses the broken connection.
+   * Get the URL of the widget where the customer reconnects a bank account whose `connection_status` is not `CONNECTED`.
+   * To link a new bank account, use {@link BankAccountsService.getWidgetUrl}.
+   * @param accountId - `id` of the linked bank account.
    * @example
    * const { data } = await sdk.bankAccounts.getUpdateWidgetUrl(customerUuid, account.id);
    * // send the customer to data.widget_url
