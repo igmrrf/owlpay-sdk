@@ -250,51 +250,121 @@ const page1 = await sdk.wallets.list({ page: 1, per_page: 20 }); // strings work
 const records = await sdk.wallets.getRecords(walletUuid, { page: '2', per_page: '50' });
 ```
 
-`sdk.webhooks.list()` returns a `PaginatedResponse<WebhookSubscription>` with `links` (first/last/prev/next) and `meta` (current_page, per_page, from, to) fields. A `Paginated<T>` can be passed wherever a `PaginatedResponse<T>` is expected.
+`sdk.webhooks` has `list({ page })`, `iterate()` and `listAll()` too. Its pages have no `meta.last_page` or `meta.total`. A `Paginated<T>` can be passed wherever a `PaginatedResponse<T>` is expected.
+
+## Webhook subscriptions
+
+```ts
+// Leave notification_types out to receive every event
+const { data: subscription } = await sdk.webhooks.create({
+  endpoint: 'https://example.com/webhooks/owlpay',
+  notification_types: ['customer.*', 'transfer.status.completed'],
+});
+// Store subscription.callback_secret now: it verifies incoming webhooks. Never log it.
+
+// Rename, enable or disable. Harbor needs both fields every time.
+await sdk.webhooks.update(subscription.uuid, { name: 'Production events', enabled: false });
+
+// Every subscription, page by page
+for await (const { uuid, endpoint } of sdk.webhooks.iterate()) {
+  console.log(uuid, endpoint);
+}
+```
+
+`endpoint` and `notification_types` cannot be changed. Create a new subscription and delete the old one instead.
+
+`callback_secret` is documented in OwlPay's guides but not in its API reference, so it is typed as optional.
 
 ## Webhook verification
 
-Always verify incoming webhook payloads before processing. Signature verification confirms the request originated from OwlPay, but you should also implement idempotency (e.g. store processed event IDs) to guard against replay attacks.
+Verify every webhook before you process it. `parseWebhookEvent` checks the signature and returns a typed event, or throws an `OwlPayWebhookError`:
 
 ```ts
-import { verifyWebhookSignature } from 'owlpay-sdk';
+import express from 'express';
+import { isTransferEvent, isWebhookEvent, OwlPayWebhookError, parseWebhookEvent } from 'owlpay-sdk';
+import type { WebhookEvent } from 'owlpay-sdk';
 
-// IMPORTANT: You must use express.raw() (not express.json()) so that req.body
-// is the unparsed Buffer. Parsing the body before verification will break the
-// HMAC check.
-app.post('/webhooks/owlpay', express.raw({ type: '*/*' }), async (req, res) => {
-  const valid = await verifyWebhookSignature(
-    req.body,                                         // Buffer or string — must be raw
-    req.headers['harbor-signature'] as string,        // "t=<timestamp>,v1=<hex>"
-    process.env.OWLPAY_WEBHOOK_SECRET!,              // never log or hard-code this
-  );
+const app = express();
 
-  if (!valid) return res.status(401).end();
+// IMPORTANT: use express.raw(), not express.json(). The signature covers the raw body,
+// so parsing the body first breaks the check.
+app.post('/webhooks/owlpay', express.raw({ type: '*/*' }), async (req, res, next) => {
+  let event: WebhookEvent;
+  try {
+    event = await parseWebhookEvent(
+      req.body,                                   // Buffer or string, must be raw
+      req.headers['harbor-signature'] as string,  // "t=<timestamp>,v1=<hex>"
+      process.env.OWLPAY_WEBHOOK_SECRET!,         // the subscription's callback_secret; never log it
+      { toleranceSeconds: 300 },                  // reject webhooks signed more than 5 minutes ago
+    );
+  } catch (err) {
+    if (!(err instanceof OwlPayWebhookError)) return next(err);
+    console.warn('Webhook rejected:', err.reason);
+    return res.status(400).end();
+  }
 
-  const event = JSON.parse(req.body.toString());
-  // handle event.type ...
+  if (isTransferEvent(event)) {
+    console.log(event.uuid, event.status); // typed as a transfer
+  } else if (isWebhookEvent(event, 'bank_account.micro_deposit.received')) {
+    console.log(event.amount, event.currency);
+  }
   res.status(200).end();
 });
 ```
 
-The function uses `crypto.subtle.verify` (HMAC-SHA256), which is constant-time in compliant runtimes. Harbor signs `{timestamp}.{body}` and sends the result as `t=<timestamp>,v1=<hex>` in the `harbor-signature` header.
+`err.reason` is one of:
 
-### Webhook event types
+| Reason | Meaning |
+|--------|---------|
+| `malformed_header` | The `harbor-signature` header is missing, or is not `t=<timestamp>,v1=<hex>` |
+| `signature_mismatch` | Wrong secret, or the body is not the raw body that was signed |
+| `timestamp_outside_tolerance` | The signature is valid, but the timestamp is further from now than `toleranceSeconds` |
+| `invalid_json` | The signature is valid, but the body is not a JSON object with an `event` name |
 
-| Event type | Description |
-|------------|-------------|
-| `*` | Subscribe to all events |
-| `customer.kyc.verifying` | Customer KYC review started |
-| `customer.kyc.verified` | Customer KYC approved |
-| `customer.kyc.revoked` | Customer KYC revoked |
-| `customer.kyc.rejected` | Customer KYC rejected |
-| `customer.kyc.declined` | Customer KYC declined |
-| `transfer.status.completed` | Transfer successfully completed |
-| `transfer.status.expired` | Transfer expired before completion |
-| `transfer.status.on_hold` | Transfer placed on hold |
-| `transfer.status.pending_harbor` | Transfer awaiting Harbor processing |
-| `transfer.status.rejected` | Transfer rejected |
-| `wallet.balance.updated` | Wallet balance changed |
+If you only need a yes or no, `verifyWebhookSignature` takes the same arguments and returns a `Promise<boolean>`. Both compute one HMAC-SHA256 per request with `crypto.subtle` and compare it without stopping at the first difference. Harbor signs `{timestamp}.{body}`.
+
+### Old webhooks
+
+A valid signature does not expire, so anyone who captures a webhook can send it again. Pass `toleranceSeconds` to reject old ones. We recommend `300`. It is off by default.
+
+> **Note:** OwlPay does not document the unit of the timestamp `t`. The SDK assumes Unix seconds, which matches OwlPay's example. If `t` were in milliseconds, `toleranceSeconds` would reject every webhook, so check that a real sandbox webhook passes before you turn it on in production.
+
+### Duplicate deliveries
+
+Harbor can deliver the same webhook more than once. It retries when you do not answer with a 2xx within 10 seconds, so make the handler safe to run twice. Webhooks carry no delivery ID. To recognise one you have already processed, store a key made of `uuid`, `event` and, where present, `updated_at`. `bank_account.micro_deposit.received` has no `uuid`.
+
+### Event types
+
+The body has no envelope: the fields of the customer or transfer sit at the top level, next to `event`.
+
+| Guard | Events | Payload type |
+|-------|--------|--------------|
+| `isCustomerEvent(event)` | `customer.*` | `CustomerWebhookEvent`: the `Customer` fields plus `kyc_level` |
+| `isTransferEvent(event)` | `transfer.*` | `TransferWebhookEvent`: the `Transfer` fields |
+| `isWebhookEvent(event, name)` | The one event you name | The type for that event |
+| | Everything else | `UnknownWebhookEvent`: `event` is a `string`, other fields are `unknown` |
+
+Use the guards rather than `event.event === '...'`, which cannot rule out `UnknownWebhookEvent`. Only `event` is checked at runtime. The other fields are typed from OwlPay's documentation, not validated.
+
+`notification_types` accepts these names, and any other string:
+
+| Group | Events |
+|-------|--------|
+| Everything | `*` |
+| `customer.*` | `customer.agreement.accepted`, `customer.agreement.update_required`, `customer.kyc.verifying`, `customer.kyc.verified`, `customer.kyc.rejected`, `customer.kyc.declined`, `customer.kyc.revoked`, `customer.kyc_level.changed`, `customer.rfi.raised`, `customer.rfi.resolved` |
+| `customer_onboarding.*` | `customer_onboarding.submitted`, `customer_onboarding.action_required`, `customer_onboarding.verified`, `customer_onboarding.declined`, `customer_onboarding.failed` |
+| `transfer.*` | `transfer.deposit.created`, `transfer.source_received`, `transfer.source_authorized`, `transfer.status.pending_harbor`, `transfer.status.pending_external`, `transfer.status.on_hold`, `transfer.status.request_for_information`, `transfer.status.completed`, `transfer.status.rejected`, `transfer.status.expired`, `transfer.status.refunded`, `transfer.status.cancelled` |
+| `transfer.sub_status.*` | `transfer.sub_status.awaiting_settlement`, `transfer.sub_status.cpn_rfi`, `transfer.sub_status.cpn_rfi_submitted`, `transfer.sub_status.pending_sender_info`, `transfer.sub_status.awaiting_customer_authorization` |
+| `deposit_account.*` | `deposit_account.activated`, `deposit_account.failed`, `deposit_account.disabled` |
+| `bank_account.*` | `bank_account.micro_deposit.received` |
+| `wallet.*` | `wallet.balance.updated` |
+| `balance_account.*` | `balance_account.activated`, `balance_account.unavailable` |
+| `balance.*` | `balance.topped_up`, `balance.refunded`, `balance.returned`, `balance.debited`, `balance.crypto_deposit.updated` |
+| `payment_intent.*` | `payment_intent.status.pending_harbor`, `payment_intent.status.on_hold`, `payment_intent.status.request_for_information`, `payment_intent.status.completed`, `payment_intent.status.expired`, `payment_intent.status.pending_broadcast_confirmation`, `payment_intent.status.reject` |
+| `settlement.*` | `settlement.status.held`, `settlement.status.completed`, `settlement.status.rejected`, `settlement.status.failed` |
+| `settlement_setting.*` | `settlement_setting.disabled` |
+
+A rejected transfer sends `transfer.status.rejected`, but its `status` is `reject`.
 
 ## Error handling
 
@@ -375,7 +445,7 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `faucet.claimUsdc` is deprecated. Use `faucet.claim`, which also supports USDT.
 - `wallets.update` no longer sends `meta_data`, because OwlPay accepts it only on create. It now accepts `application_reference_id`, and `null` for both fields. OwlPay clears a field you leave out, so a call with only `meta_data` clears both.
 - `wallets.list` now returns `Paginated<Wallet>`, with `links` and `meta`, and accepts numbers as well as strings. Mocks, fallbacks and overrides that return only `data` must also return `links` and `meta`.
-- `links.last` and `meta.path` are optional on `PaginatedResponse` (returned by `webhooks.list`), because some endpoints leave them out. Code that reads them as always set needs an `undefined` check.
+- `links.last` and `meta.path` are optional on `PaginatedResponse`, because some endpoints leave them out. Code that reads them as always set needs an `undefined` check.
 - `cards.get` is deprecated and will be removed in 2.0.0, because OwlPay does not document it. Use `cards.list`.
 - `transfers.list` returns `Paginated<Transfer>`, with `links` and `meta`. Its filters are typed. Passing a `Record<string, string>` still compiles but is deprecated, and `per_page` has no effect. Mocks and overrides that return only `data` must also return `links` and `meta`.
 - `quotes.getRequirements` returns `QuoteRequirements`. It was `Record<string, unknown>`, and it is still indexable by any string.
@@ -384,6 +454,13 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `QuoteRequest` now names more of Harbor's fields, such as `gas_fee_payer` and `source.funding`. A plain `string` variable no longer fits the ones with fixed values.
 - The low-level client accepts a `FormData` body, which it used to send as `{}`, and `responseType: 'bytes'`. See [Uploads and downloads](#uploads-and-downloads).
 - A `204` response resolves to `undefined`. It used to throw, because the empty body is not valid JSON.
+- `TransferStatus` and `TransferFee['type']` accept any string, because OwlPay can add values. `TransferStatus` also gains `pending_card_binding`. An exhaustive `switch` or `Record` over either type needs a default case.
+- `pending_customer_transfer_complete` and `pending_customer` are deprecated in `TransferStatus`. OwlPay does not document them, and 2.0.0 removes them.
+- `verifyWebhookSignature` checks the raw bytes of a `Uint8Array`. It used to decode them first, so a body with invalid UTF-8 failed the check.
+- `verifyWebhookSignature` throws a `TypeError` when the secret is not a non-empty string. It used `null` as the text `"null"`.
+- `WebhookEventType` accepts any string, because OwlPay can add events. An exhaustive `switch` or `Record` over it needs a default case.
+- `webhooks.list` returns a page type with `links` and `meta` always set. Mocks and overrides that return only `data` must add them.
+- `notification_types` is optional in `CreateSubscriptionRequest`, as in the API. Code that reads it from that type must handle `undefined`.
 
 ## Low-level client
 
