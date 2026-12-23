@@ -3,6 +3,7 @@ import type {
   ListTransfersParams,
   Paginated,
   Transfer,
+  TransferDocumentsResponse,
   TransferResponse,
   WithdrawalSetting,
 } from '../types.ts';
@@ -59,6 +60,32 @@ export class TransfersService {
    */
   listAll(params?: ListTransfersParams): Promise<Transfer[]> {
     return collectAll(this.iterate(params));
+  }
+
+  /**
+   * Attach uploaded documents to an existing transfer. The response lists every document now attached to it.
+   *
+   * Harbor rejects this with `422` (code `2005`) once the transfer has finished, and for a document that has expired or
+   * belongs to another customer. The keys of `errors` give the array position, such as `compliance_document_ids.1`.
+   * @param documentIds - 1 to 20 document IDs (`doc_...`). IDs that are already attached are ignored.
+   */
+  attachDocuments(
+    transferUuid: string,
+    documentIds: string[],
+    idempotencyKey?: string,
+  ): Promise<TransferDocumentsResponse> {
+    return this.client.post<TransferDocumentsResponse>(
+      `/api/v2/transfers/${encodeURIComponent(transferUuid)}/documents`,
+      { compliance_document_ids: documentIds },
+      idempotencyKey ? { idempotencyKey } : {},
+    );
+  }
+
+  /** List every document attached to a transfer, oldest attachment first. Not paginated. */
+  listDocuments(transferUuid: string): Promise<TransferDocumentsResponse> {
+    return this.client.get<TransferDocumentsResponse>(
+      `/api/v2/transfers/${encodeURIComponent(transferUuid)}/documents`,
+    );
   }
 
   getWithdrawalSettings(): Promise<{ data: WithdrawalSetting[] }> {

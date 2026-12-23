@@ -22,6 +22,7 @@ export {
 } from './verify-webhook.ts';
 export type { VerifyWebhookOptions } from './verify-webhook.ts';
 export { CustomersService } from './services/customers.service.ts';
+export { DocumentsService } from './services/documents.service.ts';
 export { BankAccountsService } from './services/bank-accounts.service.ts';
 export { CardsService } from './services/cards.service.ts';
 export { WalletsService } from './services/wallets.service.ts';
@@ -33,6 +34,7 @@ export { FaucetService } from './services/faucet.service.ts';
 import { OwlPayClient } from './client.ts';
 import type { OwlPayClientOptions } from './client.ts';
 import { CustomersService } from './services/customers.service.ts';
+import { DocumentsService } from './services/documents.service.ts';
 import { BankAccountsService } from './services/bank-accounts.service.ts';
 import { CardsService } from './services/cards.service.ts';
 import { WalletsService } from './services/wallets.service.ts';
@@ -43,6 +45,7 @@ import { FaucetService } from './services/faucet.service.ts';
 
 export interface OwlPaySDK {
   customers: CustomersService;
+  documents: DocumentsService;
   bankAccounts: BankAccountsService;
   cards: CardsService;
   wallets: WalletsService;
@@ -70,6 +73,7 @@ export function createOwlPaySDK(
   const client = new OwlPayClient(apiKey, environment, options);
   return {
     customers: new CustomersService(client),
+    documents: new DocumentsService(client),
     bankAccounts: new BankAccountsService(client),
     cards: new CardsService(client),
     wallets: new WalletsService(client),
