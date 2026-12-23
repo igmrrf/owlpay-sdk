@@ -550,20 +550,51 @@ export interface QuoteRequirements extends JsonSchema {
 
 // ─── Transfer Types ───────────────────────────────────────────────────────────
 
+/**
+ * Transfer status. Other values can appear, so handle a default case.
+ *
+ * A rejected transfer has status `reject`, while its webhook event is `transfer.status.rejected`.
+ *
+ * @remarks
+ * Sources disagree: the Harbor guides list `pending_external` and `pending_card_binding`, the API reference does not.
+ */
 export type TransferStatus =
   | "pending_customer_transfer_start"
+  /** @deprecated Not documented by Harbor. Will be removed in 2.0.0. */
   | "pending_customer_transfer_complete"
   | "pending_external"
+  /** Debit card payouts only. */
+  | "pending_card_binding"
   | "pending_harbor"
   | "on_hold"
   | "request_for_information"
+  /** @deprecated Not documented by Harbor. Will be removed in 2.0.0. */
   | "pending_customer"
   | "completed"
   | "refunded"
   | "expired"
   | "cancelled"
   | "reject"
-  | "error";
+  | "error"
+  | (string & {});
+
+/**
+ * Detail on top of {@link TransferStatus}. Other values can appear, so handle a default case.
+ *
+ * `awaiting_settlement` goes with `pending_customer_transfer_start`; `cpn_rfi` and `cpn_rfi_submitted` go with
+ * `request_for_information`.
+ *
+ * @remarks
+ * Sources disagree: the Harbor guides list the first three values. The last two are known only from the event names in
+ * the API reference, which lists no values for the field itself.
+ */
+export type TransferSubStatus =
+  | "awaiting_settlement"
+  | "cpn_rfi"
+  | "cpn_rfi_submitted"
+  | "awaiting_customer_authorization"
+  | "pending_sender_info"
+  | (string & {});
 
 export type TransferPurpose =
   | "TRANSFER_TO_OWN_ACCOUNT"
@@ -596,9 +627,22 @@ export type TransferPurpose =
   | "GENERAL_GOODS_OFFLINE";
 
 export interface TransferFee {
-  type: "HARBOR_FEE" | "COMMISSION_FEE";
+  /** Other fee types can appear. */
+  type: "HARBOR_FEE" | "COMMISSION_FEE" | "BLOCKCHAIN_NETWORK_FEE" | (string & {});
   amount: string;
   currency: string;
+  charge_from?: string;
+  payer?: string;
+  /**
+   * On-chain transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  label?: string;
+  /**
+   * On-chain transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  is_deducted_from_amount?: boolean;
 }
 
 export interface TransferReceipt {
@@ -609,7 +653,12 @@ export interface TransferReceipt {
   final_asset: string;
   final_amount: string;
   exchange_rate: string;
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
   transaction_hash: string | null;
+  tracking_number?: string;
+  tracking_number_status?: string | null;
 }
 
 export interface PayoutInstrument {
@@ -663,6 +712,8 @@ export interface Transfer {
   uuid: string;
   object: "transfer";
   status: TransferStatus;
+  /** `null` when not applicable. Missing from the response to `transfers.create`. */
+  sub_status?: TransferSubStatus | null;
   type: "on-ramp" | "off-ramp" | "swap";
   settlement_strategy?: string;
   source_received?: boolean;
@@ -671,12 +722,35 @@ export interface Transfer {
     asset: string;
     amount: string;
     chain?: string;
+    payment_instrument?: { chain?: string; address?: string };
+    authorized_at?: string;
   };
   destination: {
     asset: string;
     amount: string;
     chain?: string;
     country?: string;
+    /**
+     * Receiving wallet address.
+     * @remarks Documented in the Harbor guides only.
+     */
+    address?: string;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    address_memo?: string | null;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_name?: string;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_receiving_wallet_type?: string | null;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_institution_name?: string | null;
     payout_instrument?: PayoutInstrument;
     beneficiary_info?: BeneficiaryInfo;
     is_self_transfer?: boolean;
@@ -687,10 +761,27 @@ export interface Transfer {
     | OnRampWireInstructions
     | OnChainInstructions
     | Record<string, unknown>;
+  /**
+   * Deposit account transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  origin?: { customer_deposit_account_id?: string };
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
   rfi_link?: string;
+  /**
+   * Deadline for sending the crypto. Use this one, not the quote's deadline: it is 10 minutes earlier.
+   * @remarks Documented in the Harbor guides only.
+   */
+  crypto_pay_in_expired_at?: string | null;
   commission: { percentage: string; amount: string };
   fees: TransferFee[];
   receipt: TransferReceipt;
+  /**
+   * The keys `_system`, `payment_authorization` and `cko_payment` are reserved by Harbor.
+   * @remarks Sources disagree: the API reference types this as a string in responses, but as an object in requests.
+   */
   meta_data: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
@@ -702,35 +793,228 @@ export interface TransferResponse {
 
 // ─── Webhook Types ────────────────────────────────────────────────────────────
 
-export type WebhookEventType =
+/** Patterns accepted in `notification_types`. They never appear as the `event` of a delivered webhook. */
+export type WebhookEventWildcard =
   | "*"
+  | "customer.*"
+  | "customer_onboarding.*"
+  | "transfer.*"
+  | "transfer.sub_status.*"
+  | "deposit_account.*"
+  | "bank_account.*"
+  | "wallet.*"
+  | "balance_account.*"
+  | "balance.*"
+  | "payment_intent.*"
+  | "settlement.*"
+  | "settlement_setting.*";
+
+/** `event` of a customer webhook. Open to new `customer.` events, which carry the same payload. */
+export type CustomerEventType =
+  | "customer.agreement.accepted"
+  | "customer.agreement.update_required"
   | "customer.kyc.verifying"
   | "customer.kyc.verified"
-  | "customer.kyc.revoked"
   | "customer.kyc.rejected"
   | "customer.kyc.declined"
-  | "transfer.status.completed"
-  | "transfer.status.expired"
-  | "transfer.status.on_hold"
+  | "customer.kyc.revoked"
+  | "customer.kyc_level.changed"
+  | "customer.rfi.raised"
+  | "customer.rfi.resolved"
+  | (`customer.${string}` & {});
+
+/** `event` of a transfer webhook. Open to new `transfer.` events, which carry the same payload. */
+export type TransferEventType =
+  | "transfer.deposit.created"
+  | "transfer.source_received"
+  | "transfer.source_authorized"
   | "transfer.status.pending_harbor"
+  | "transfer.status.pending_external"
+  | "transfer.status.on_hold"
+  | "transfer.status.request_for_information"
+  | "transfer.status.completed"
   | "transfer.status.rejected"
-  | "wallet.balance.updated";
+  | "transfer.status.expired"
+  | "transfer.status.refunded"
+  | "transfer.status.cancelled"
+  | "transfer.sub_status.awaiting_settlement"
+  | "transfer.sub_status.cpn_rfi"
+  | "transfer.sub_status.cpn_rfi_submitted"
+  | "transfer.sub_status.pending_sender_info"
+  | "transfer.sub_status.awaiting_customer_authorization"
+  | (`transfer.${string}` & {});
+
+/*
+ * Where the event names come from:
+ * - API reference only: customer.agreement.update_required, transfer.source_received, transfer.source_authorized,
+ *   transfer.status.pending_external, transfer.status.cancelled, transfer.sub_status.pending_sender_info,
+ *   transfer.sub_status.awaiting_customer_authorization, and every balance_account, balance, payment_intent, settlement
+ *   and settlement_setting event, with their wildcards.
+ * - Harbor guides only: customer_onboarding.rejected, which is retired.
+ * - Both: all the others.
+ */
+/** Event names and wildcards for `notification_types`. Any other string is accepted too. */
+export type WebhookEventType =
+  | WebhookEventWildcard
+  | CustomerEventType
+  | "customer_onboarding.submitted"
+  | "customer_onboarding.action_required"
+  | "customer_onboarding.verified"
+  | "customer_onboarding.declined"
+  | "customer_onboarding.failed"
+  /** @deprecated Retired by Harbor and never sent. Use `customer_onboarding.declined` and `.action_required`. */
+  | "customer_onboarding.rejected"
+  | TransferEventType
+  | "deposit_account.activated"
+  | "deposit_account.failed"
+  | "deposit_account.disabled"
+  | "bank_account.micro_deposit.received"
+  | "wallet.balance.updated"
+  | "balance_account.activated"
+  | "balance_account.unavailable"
+  | "balance.topped_up"
+  | "balance.refunded"
+  | "balance.returned"
+  | "balance.debited"
+  | "balance.crypto_deposit.updated"
+  | "payment_intent.status.pending_harbor"
+  | "payment_intent.status.on_hold"
+  | "payment_intent.status.request_for_information"
+  | "payment_intent.status.completed"
+  | "payment_intent.status.expired"
+  | "payment_intent.status.pending_broadcast_confirmation"
+  | "payment_intent.status.reject"
+  | "settlement.status.held"
+  | "settlement.status.completed"
+  | "settlement.status.rejected"
+  | "settlement.status.failed"
+  | "settlement_setting.disabled"
+  | (string & {});
+
+/** Body of a `customer.*` webhook: the {@link Customer} fields plus `event` and `kyc_level`. */
+export interface CustomerWebhookEvent extends Omit<Customer, "agreement_link"> {
+  event: CustomerEventType;
+  /** Can be `null`, unlike {@link Customer.agreement_link}: Harbor's example shows that for a signed agreement. */
+  agreement_link?: string | null;
+  /**
+   * Individuals only. Can still be `null` on `customer.kyc.verified`: the level then follows in
+   * `customer.kyc_level.changed`.
+   * @remarks Documented in the Harbor guides only.
+   */
+  kyc_level?: number | null;
+}
+
+/**
+ * Body of a `transfer.*` webhook: the {@link Transfer} fields plus `event`.
+ *
+ * `on_behalf_of` and `fees` are optional here because Harbor's example payload has neither.
+ */
+export interface TransferWebhookEvent extends Omit<Transfer, "on_behalf_of" | "fees"> {
+  event: TransferEventType;
+  on_behalf_of?: string;
+  fees?: TransferFee[];
+}
+
+/** Body of a `bank_account.micro_deposit.received` webhook. It has no `uuid`. */
+export interface MicroDepositReceivedEvent {
+  object: "bank_test_deposit";
+  event: "bank_account.micro_deposit.received";
+  account_number: string;
+  /** Decimal string, e.g. `"0.24"`. */
+  amount: string;
+  currency: string;
+  description: string | null;
+  received_at: string | null;
+  crb_ach_transaction_id: number | null;
+  customer_id: string | null;
+}
+
+/** Any webhook whose payload Harbor does not document. Check the fields before you use them. */
+export interface UnknownWebhookEvent {
+  event: string;
+  [field: string]: unknown;
+}
+
+/*
+ * No payload is documented for these events, so they arrive as UnknownWebhookEvent: customer_onboarding.*,
+ * deposit_account.*, wallet.balance.updated, balance_account.*, balance.*, payment_intent.*, settlement.* and
+ * settlement_setting.*. Each gets its own member once Harbor documents its payload.
+ */
+/**
+ * Body of a webhook. There is no envelope: the resource's fields sit at the top level, next to `event`.
+ *
+ * Comparing `event` does not rule out {@link UnknownWebhookEvent}. Narrow with `isCustomerEvent`, `isTransferEvent` or
+ * `isWebhookEvent` instead.
+ */
+export type WebhookEvent =
+  | CustomerWebhookEvent
+  | TransferWebhookEvent
+  | MicroDepositReceivedEvent
+  | UnknownWebhookEvent;
+
+/** The {@link WebhookEvent} member that carries the event `Name`. */
+export type WebhookEventOf<Name extends string> = Name extends CustomerEventType
+  ? CustomerWebhookEvent & { event: Name }
+  : Name extends TransferEventType
+    ? TransferWebhookEvent & { event: Name }
+    : Name extends MicroDepositReceivedEvent["event"]
+      ? MicroDepositReceivedEvent
+      : UnknownWebhookEvent & { event: Name };
 
 export interface WebhookSubscription {
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
+  id?: number;
   uuid: string;
   name: string;
   endpoint: string;
   enabled: boolean;
   notification_types: string[];
+  /** Set by OwlPay only. When `true`, nothing is delivered to this subscription. */
   restricted: boolean;
+  /**
+   * Secret for `verifyWebhookSignature` and `parseWebhookEvent`. Returned by `webhooks.create`: store it then, and never
+   * log it.
+   * @remarks Documented in the Harbor guides only.
+   */
+  callback_secret?: string;
   created_at: string;
   updated_at: string;
 }
 
 export interface CreateSubscriptionRequest {
+  /** Not documented on create, where Harbor assigns the name itself. Rename with `webhooks.update`. */
   name?: string | undefined;
+  /** Public HTTPS URL that answers POST requests with a 2xx. */
   endpoint: string;
-  notification_types: WebhookEventType[];
+  /**
+   * Event names or wildcards. Leave it out to receive everything (`["*"]`).
+   * @remarks Sources disagree: optional in the API reference, required in the Harbor guides.
+   */
+  notification_types?: WebhookEventType[] | undefined;
+}
+
+/** Body of `PUT /api/v1/notifications/subscriptions/{uuid}`. Harbor needs both fields every time. */
+export interface UpdateSubscriptionRequest {
+  /** Max 255 characters. */
+  name: string;
+  enabled: boolean;
+}
+
+/** Query parameters for `GET /api/v1/notifications/subscriptions`. */
+export interface ListSubscriptionsParams {
+  /**
+   * Page number, starting at 1. Page size is set by the server.
+   * @remarks Documented in the Harbor guides only.
+   */
+  page?: number | undefined;
+}
+
+/** One page of webhook subscriptions. "Simple" pagination: no `meta.last_page` or `meta.total`. */
+export interface WebhookSubscriptionPage extends Paginated<WebhookSubscription> {
+  links: PageLinks & { last: string | null };
+  meta: PageMeta & { path: string; current_page_url?: string };
 }
 
 // ─── Faucet Types ─────────────────────────────────────────────────────────────
