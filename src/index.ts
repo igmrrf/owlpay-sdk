@@ -1,5 +1,7 @@
 export * from './types.ts';
 export { OwlPayClient } from './client.ts';
+export { paginate, collectAll, toQueryParams } from './pagination.ts';
+export type { QueryValue } from './pagination.ts';
 export { verifyWebhookSignature } from './verify-webhook.ts';
 export { CustomersService } from './services/customers.service.ts';
 export { BankAccountsService } from './services/bank-accounts.service.ts';

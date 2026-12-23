@@ -1,5 +1,13 @@
 // ─── Customer Types ───────────────────────────────────────────────────────────
 
+/**
+ * Customer onboarding status.
+ *
+ * @remarks
+ * `request_for_information` is listed by the API reference but not by the status-definitions guide,
+ * which says an open RFI changes `state` (to `update_required`), not `status`. It is kept for
+ * compatibility and may never be returned.
+ */
 export type CustomerStatus =
   | "deactivated"
   | "unfinished"
@@ -10,39 +18,200 @@ export type CustomerStatus =
   | "declined"
   | "request_for_information";
 
-export interface CreateCustomerRequest {
-  type: "individual" | "business";
-  first_name: string;
-  middle_name?: string | undefined;
-  last_name: string;
-  email: string;
-  phone_country_code: string;
-  phone_number: string;
-  birth_date: string; // YYYY-MM-DD
-  description?: string | undefined;
+/**
+ * Customer-facing onboarding state, derived from `status` plus any open RFI.
+ *
+ * Mapping (Harbor status-definitions guide): `unfinished` → `not_started`, `finished` → `in_progress`,
+ * `verifying` → `pending_review`, `verified` → `verified`, `rejected` or any open RFI → `update_required`,
+ * `declined` → `declined`, `deactivated` → `suspended`.
+ */
+export type CustomerState =
+  | "not_started"
+  | "in_progress"
+  | "pending_review"
+  | "verified"
+  | "update_required"
+  | "declined"
+  | "suspended";
+
+export type CustomerType = "individual" | "business";
+
+/** Address object used by KYC-delegated customers (request and response). */
+export interface CustomerAddress {
+  city: string;
+  street: string;
+  /**
+   * ISO 3166-1 alpha-2 country code.
+   *
+   * @remarks The API reference also describes this as alpha-3 in one place; its property
+   * description and example use alpha-2.
+   */
+  country: string;
+  postal_code: string;
+  /** Optional when `country` has no ISO 3166-2 subdivisions. */
+  state_province?: string | null | undefined;
 }
 
-export interface Customer {
-  uuid: string;
-  status: CustomerStatus;
+/** Fields accepted by `POST /api/v1/customers` for both customer types. */
+interface CreateCustomerRequestBase {
+  email: string;
+  /** ISO 3166-1 alpha-2 code, 2 characters. */
+  phone_country_code?: string | null | undefined;
+  phone_number?: string | null | undefined;
+  /** Visible to your application only. Max 500 characters. */
+  description?: string | null | undefined;
+  /** Name/reference of the downstream financial institution that compiled the KYC/KYB data. */
+  intermediary_fi_reference?: string | null | undefined;
+  /** Where to send the customer after they sign the agreement. Must be a valid URL. */
+  agreement_redirect_url?: string | null | undefined;
+  /**
+   * (KYC-delegated only) ISO 3166-1 alpha-2 code. Individual: nationality. Business: incorporation country.
+   */
+  country?: string | undefined;
+  /** (KYC-delegated only) Personal ID / passport number, or company registration / tax ID. */
+  identification_number?: string | undefined;
+  /** (KYC-delegated only) Residential (individual) or business address. */
+  address?: CustomerAddress | undefined;
+}
+
+export interface CreateIndividualCustomerRequest extends CreateCustomerRequestBase {
   type: "individual";
   first_name: string;
-  middle_name: string | null;
+  middle_name?: string | null | undefined;
   last_name: string;
+  /**
+   * Date of birth, `YYYY-MM-DD`.
+   *
+   * @remarks
+   * Sources conflict: the Harbor guide lists `birth_date` as required for every individual, while the
+   * API reference marks it as a KYC-delegated field. It is optional here; send it for individuals unless
+   * you know your application does not need it.
+   */
+  birth_date?: string | undefined;
+}
+
+export interface CreateBusinessCustomerRequest extends CreateCustomerRequestBase {
+  type: "business";
+  company_name: string;
+  /** (KYC-delegated business) Incorporation date, `YYYY-MM-DD`. */
+  incorporation_date?: string | undefined;
+}
+
+/**
+ * Body for `POST /api/v1/customers`. Discriminated on `type`: individuals need `first_name` and
+ * `last_name`; businesses need `company_name`. Both need `email`.
+ */
+export type CreateCustomerRequest =
+  | CreateIndividualCustomerRequest
+  | CreateBusinessCustomerRequest;
+
+/**
+ * A Harbor Customer (individual or business).
+ *
+ * Fields marked optional are missing from at least one documented response shape (older API
+ * reference examples, business customers, or KYC-delegated applications).
+ */
+export interface Customer {
+  uuid: string;
+  /** Always `"customer"` when present. */
+  object?: "customer";
+  status: CustomerStatus;
+  /**
+   * @remarks Documented in the Harbor guides and examples but not in the API reference schema.
+   */
+  state?: CustomerState;
+  type: CustomerType;
+  /** Individuals only; absent or `null` for business customers. */
+  first_name?: string | null;
+  middle_name?: string | null;
+  /** Individuals only; absent or `null` for business customers. */
+  last_name?: string | null;
+  /** Businesses only. */
+  company_name?: string | null;
   email: string;
-  phone_country_code: string;
-  phone_number: string;
-  birth_date: string;
-  has_signed_agreement: boolean;
-  agreement_link: string;
-  kyc_link: string;
+  phone_country_code: string | null;
+  phone_number: string | null;
+  /** `YYYY-MM-DD`. Individuals only; absent or `null` for business customers. */
+  birth_date?: string | null;
+  is_bank_account_linkable?: boolean;
+  is_card_linkable?: boolean;
+  /** Omitted when the application is KYC-delegated. */
+  has_signed_agreement?: boolean;
+  /** Omitted when the application is KYC-delegated. Append `&theme=light|dark|auto` to theme the page. */
+  agreement_link?: string;
+  /**
+   * Hosted identity-verification link.
+   *
+   * @remarks
+   * Named `kyc_link` in the API reference (`null` for business, verified and KYC-delegated customers),
+   * but the Harbor guide examples return `verification_link` instead. Read both until the live API is
+   * confirmed: `customer.verification_link ?? customer.kyc_link`.
+   */
+  kyc_link?: string | null;
+  /**
+   * Hosted KYC/KYB verification link. Omitted when the application is KYC-delegated.
+   *
+   * @remarks See {@link Customer.kyc_link}: the sources disagree on which name the API returns.
+   */
+  verification_link?: string | null;
+  /** Link for answering an open request for information (RFI); `null` when none is open. */
+  rfi_link?: string | null;
+  intermediary_fi_reference?: string | null;
   description: string | null;
+  /** (KYC-delegated only) ISO 3166-1 alpha-2 country code. */
+  country?: string;
+  /** (KYC-delegated only) */
+  identification_number?: string;
+  /** (KYC-delegated only) */
+  address?: CustomerAddress;
   created_at: string;
   updated_at: string;
 }
 
 export interface CustomerResponse {
   data: Customer;
+}
+
+/** Query parameters for `GET /api/v1/customers`. Undefined values are not sent. */
+export interface ListCustomersParams {
+  type?: CustomerType | undefined;
+  status?: CustomerStatus | undefined;
+  /**
+   * Partial, case-insensitive match.
+   * @remarks Documented in the API reference only.
+   */
+  email?: string | undefined;
+  /**
+   * Customers created on or after this date (`YYYY-MM-DD`).
+   * @remarks Documented in the API reference only.
+   */
+  created_from?: string | undefined;
+  /**
+   * Customers created on or before this date (`YYYY-MM-DD`).
+   * @remarks Documented in the API reference only.
+   */
+  created_to?: string | undefined;
+  /** Page number, starting at 1. Page size is set by the server. */
+  page?: number | undefined;
+}
+
+/** Response of `DELETE /api/v1/customers/{uuid}`. */
+export interface DeleteCustomerResponse {
+  message: string;
+  data: null;
+}
+
+/** Body of `POST /api/v1/customers/{uuid}/agreement_link`. */
+export interface CustomerAgreementLinkRequest {
+  /** Where to send the customer after they accept the agreement. Must be a valid URL. */
+  redirect_url?: string | undefined;
+}
+
+export interface CustomerAgreementLinkResponse {
+  data: {
+    /** A new link on every call. Append `&theme=light|dark|auto` to theme the page. */
+    agreement_link: string;
+  };
 }
 
 // ─── Bank Account Types ───────────────────────────────────────────────────────
@@ -501,6 +670,52 @@ export interface OwlPayError {
 
 // ─── Pagination ───────────────────────────────────────────────────────────────
 
+/** Top-level `links` of a page-numbered list response. */
+export interface PageLinks {
+  first: string | null;
+  /** Absent with "simple" pagination (no total count). */
+  last?: string | null;
+  prev: string | null;
+  /** URL of the next page; `null` on the last page. */
+  next: string | null;
+}
+
+/** One entry of `meta.links` (pager buttons). */
+export interface PageMetaLink {
+  url: string | null;
+  label: string;
+  active: boolean;
+}
+
+/** `meta` of a page-numbered list response. Page size is set by the server: read `per_page`. */
+export interface PageMeta {
+  current_page: number;
+  /** `null` on an empty page. */
+  from: number | null;
+  /** `null` on an empty page. */
+  to: number | null;
+  per_page: number;
+  path?: string;
+  /** Absent with "simple" pagination. */
+  last_page?: number | null;
+  /** Absent with "simple" pagination. */
+  total?: number | null;
+  links?: PageMetaLink[];
+}
+
+/**
+ * One page of a page-numbered list endpoint (`?page=N`). Covers both full pagination
+ * (`meta.last_page`, `meta.total`, `links.last`) and "simple" pagination (those omitted).
+ */
+export interface Paginated<T> {
+  data: T[];
+  links: PageLinks;
+  meta: PageMeta;
+}
+
+/**
+ * Older, looser page type. Prefer {@link Paginated}, which always has `links` and `meta`.
+ */
 export interface PaginatedResponse<T> {
   data: T[];
   links?: {
@@ -515,5 +730,8 @@ export interface PaginatedResponse<T> {
     from: number | null;
     to: number | null;
     path: string;
+    last_page?: number | null;
+    total?: number | null;
+    links?: PageMetaLink[];
   };
 }
