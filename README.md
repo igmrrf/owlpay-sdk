@@ -34,8 +34,9 @@ const { data: customer } = await sdk.customers.create({
 
 // Get a quote
 const { data: quotes } = await sdk.quotes.create({
-  source: { asset: 'USDC', amount: 100 },
-  destination: { country: 'NG', asset: 'NGN' },
+  source: { country: 'US', chain: 'ethereum', asset: 'USDC', amount: 100, type: 'individual' },
+  destination: { country: 'NG', asset: 'NGN', type: 'individual' },
+  on_behalf_of: customer.uuid,
 });
 
 // Create a transfer
@@ -43,6 +44,8 @@ const { data: transfer } = await sdk.transfers.create({
   quote_id: quotes[0]!.id,
   on_behalf_of: customer.uuid,
   application_transfer_uuid: crypto.randomUUID(),
+  source: { payment_instrument: { address: '0xYourWallet' } },
+  destination: { /* beneficiary and payout details: see "Quote requirements" */ },
 });
 ```
 
@@ -146,6 +149,22 @@ console.log(claim.reference_id, claim.daily_remaining); // top-level fields, no 
 
 `amount` is a string from `0.01` to `500.00` with at most 2 decimals. Each application gets 500 per chain and currency per day, reset at midnight UTC; over that, the call throws an `OwlPayAPIError` with code `7001`. USDT is only available on `ethereum`. `sdk.faucet.claimUsdc` still works but is deprecated.
 
+## Quotes
+
+`sdk.quotes.create` returns one quote per payment method. Set either `source.amount` or `destination.amount`, not both.
+
+- OwlPay requires `source.country`, `source.type` and `destination.type`. The SDK keeps them optional in 1.x so that existing code compiles.
+- Request amounts are numbers. Response amounts and rates are decimal strings, and the SDK never parses them.
+- With `on_behalf_of`, each quote has `customer_limits`. A `*_limit` of `0` means no limit, so check it before the matching `*_remaining`:
+
+```ts
+const limits = quotes[0]!.customer_limits;
+const hasDailyLimit = limits !== undefined && Number(limits.daily_limit) !== 0;
+if (hasDailyLimit) console.log(limits.daily_remaining);
+```
+
+- `payment_method` and the fee `type` are open unions: OwlPay can return values that the SDK does not list.
+
 ## Quote requirements
 
 Before creating a transfer, call `getRequirements` with the quote ID to retrieve a JSON Schema describing exactly which fields are required for that corridor:
@@ -153,13 +172,66 @@ Before creating a transfer, call `getRequirements` with the quote ID to retrieve
 ```ts
 const schema = await sdk.quotes.getRequirements(quotes[0]!.id);
 // schema is a JSON Schema Draft 2020-12 object — validate your transfer payload against it
+console.log(schema.title);    // route name, e.g. 'HK_WIRE'
+console.log(schema.required); // e.g. ['quote_id', 'source', 'destination', ...]
+
+const destination = schema.properties?.destination?.properties ?? {};
+const acceptsReference = 'payment_reference' in destination;
 ```
+
+The return type is `QuoteRequirements`. Keywords it does not name are typed `unknown`.
+
+## Transfers
+
+The fields to send depend on the quote. This is an off-ramp that pays out by wire:
+
+```ts
+await sdk.transfers.create({
+  quote_id: quotes[0]!.id,
+  on_behalf_of: customer.uuid,
+  application_transfer_uuid: crypto.randomUUID(),
+  source: { payment_instrument: { address: '0xYourWallet' } }, // or { wallet_uuid } where the schema allows it
+  destination: {
+    beneficiary_info: {
+      beneficiary_name: 'Chan Tai Man',
+      beneficiary_dob: '1990-01-01',
+      beneficiary_id_doc_number: 'A1234567',
+      beneficiary_address: { street: '1 Example Road', city: 'Hong Kong', country: 'HK' },
+    },
+    payout_instrument: {
+      account_holder_name: 'CHAN TAI MAN',
+      bank_name: 'Example Bank',
+      account_number: '123456789012',
+      swift_code: 'HSBCHKHH',
+    },
+    transfer_purpose: 'FAMILY_MAINTENANCE',
+  },
+  refund_address: '0xYourWallet', // optional; never triggers a refund by itself
+});
+```
+
+`recipient_id`, `compliance_document_ids` and `card_binding: { success_url, failure_url }` are optional. OwlPay requires `destination`; the SDK keeps it optional in 1.x.
+
+List transfers one page at a time, or walk every page:
+
+```ts
+const { data: page, meta: pageMeta } = await sdk.transfers.list({ status: 'completed', type: 'off-ramp', page: 1 });
+
+for await (const item of sdk.transfers.iterate({ created_from: '2026-01-01', created_to: '2026-01-31' })) {
+  console.log(item.uuid, item.status);
+}
+
+// After a timeout, check whether the create was accepted: an empty array means there is no such transfer
+const matches = await sdk.transfers.listAll({ application_transfer_uuid: 'your-transfer-uuid' });
+```
+
+`list` filters: `status`, `type`, `created_from`, `created_to` (dates as `YYYY-MM-DD`, inclusive), `application_transfer_uuid`, `on_behalf_of` and `page`. The page size is fixed by OwlPay.
 
 ## Pagination
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers` and `sdk.wallets` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers`, `sdk.wallets` and `sdk.transfers` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
 
 A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 
@@ -171,12 +243,11 @@ import { paginate, collectAll } from 'owlpay-sdk';
 const items = await collectAll(paginate((p) => sdk.customers.list(p), { type: 'individual' }));
 ```
 
-`sdk.wallets.list()`, `sdk.wallets.getRecords()`, and `sdk.transfers.list()` accept optional pagination params:
+`sdk.wallets.list()` and `sdk.wallets.getRecords()` accept optional pagination params:
 
 ```ts
 const page1 = await sdk.wallets.list({ page: 1, per_page: 20 }); // strings work too
 const records = await sdk.wallets.getRecords(walletUuid, { page: '2', per_page: '50' });
-const transfers = await sdk.transfers.list({ page: '1', per_page: '10' });
 ```
 
 `sdk.webhooks.list()` returns a `PaginatedResponse<WebhookSubscription>` with `links` (first/last/prev/next) and `meta` (current_page, per_page, from, to) fields. A `Paginated<T>` can be passed wherever a `PaginatedResponse<T>` is expected.
@@ -306,6 +377,11 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `wallets.list` now returns `Paginated<Wallet>`, with `links` and `meta`, and accepts numbers as well as strings. Mocks, fallbacks and overrides that return only `data` must also return `links` and `meta`.
 - `links.last` and `meta.path` are optional on `PaginatedResponse` (returned by `webhooks.list`), because some endpoints leave them out. Code that reads them as always set needs an `undefined` check.
 - `cards.get` is deprecated and will be removed in 2.0.0, because OwlPay does not document it. Use `cards.list`.
+- `transfers.list` returns `Paginated<Transfer>`, with `links` and `meta`. Its filters are typed. Passing a `Record<string, string>` still compiles but is deprecated, and `per_page` has no effect. Mocks and overrides that return only `data` must also return `links` and `meta`.
+- `quotes.getRequirements` returns `QuoteRequirements`. It was `Record<string, unknown>`, and it is still indexable by any string.
+- `PaymentMethod` and `QuoteFee.type` are open unions with more members. An exhaustive `switch` over them needs a `default` branch, and a `Record<PaymentMethod, ...>` needs the new keys (or `Partial`).
+- `beneficiary_address.city` is optional in `CreateTransferRequest`, because some routes do not require it.
+- `QuoteRequest` now names more of Harbor's fields, such as `gas_fee_payer` and `source.funding`. A plain `string` variable no longer fits the ones with fixed values.
 
 ## Low-level client
 
