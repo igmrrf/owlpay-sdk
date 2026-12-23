@@ -1,0 +1,3 @@
+# False positives: an idempotency key made up for a test, and the ID of a payment route.
+6b982f6f50e137a37f66ebf07431de1246082963:__tests__/services.test.ts:generic-api-key:136
+9be5bf4b921085cf85381bedd52215899fc60a0c:__tests__/quote-types.test.ts:generic-api-key:13
