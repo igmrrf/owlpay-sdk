@@ -30,6 +30,9 @@ export { QuotesService } from './services/quotes.service.ts';
 export { TransfersService } from './services/transfers.service.ts';
 export { WebhooksService } from './services/webhooks.service.ts';
 export { FaucetService } from './services/faucet.service.ts';
+export { LookupsService } from './services/lookups.service.ts';
+export { RecipientsService } from './services/recipients.service.ts';
+export { ApplicationService } from './services/application.service.ts';
 
 import { OwlPayClient } from './client.ts';
 import type { OwlPayClientOptions } from './client.ts';
@@ -42,6 +45,9 @@ import { QuotesService } from './services/quotes.service.ts';
 import { TransfersService } from './services/transfers.service.ts';
 import { WebhooksService } from './services/webhooks.service.ts';
 import { FaucetService } from './services/faucet.service.ts';
+import { LookupsService } from './services/lookups.service.ts';
+import { RecipientsService } from './services/recipients.service.ts';
+import { ApplicationService } from './services/application.service.ts';
 
 export interface OwlPaySDK {
   customers: CustomersService;
@@ -53,6 +59,9 @@ export interface OwlPaySDK {
   transfers: TransfersService;
   webhooks: WebhooksService;
   faucet: FaucetService;
+  lookups: LookupsService;
+  recipients: RecipientsService;
+  application: ApplicationService;
 }
 
 /**
@@ -81,5 +90,8 @@ export function createOwlPaySDK(
     transfers: new TransfersService(client),
     webhooks: new WebhooksService(client),
     faucet: new FaucetService(client),
+    lookups: new LookupsService(client),
+    recipients: new RecipientsService(client),
+    application: new ApplicationService(client),
   };
 }

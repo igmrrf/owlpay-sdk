@@ -1304,6 +1304,123 @@ export interface CommissionConfig {
   amount: number;
 }
 
+// ─── Lookups, Recipients and Application Types ────────────────────────────────
+
+/** One option of a lookup list. Send the `value`, not the `label`. */
+export interface LookupOption {
+  value: string;
+  label: string;
+}
+
+export interface SupportedSourceCountries {
+  /** ISO 3166-1 alpha-2 codes accepted as the source country of an off-ramp. */
+  withdraw: string[];
+}
+
+export interface CountrySubdivision {
+  /** Code without the country prefix, such as `CA`. */
+  code: string;
+  name: string;
+  /** Such as `State` or `Province`. */
+  type: string;
+}
+
+export interface AcceptedIdentityDocument {
+  /** `RESIDENCE_PERMIT` is for the associated persons of a business only. Harbor can add types. */
+  type: "PASSPORT" | "NATIONAL_ID" | "DRIVER_LICENCE" | "RESIDENCE_PERMIT" | (string & {});
+  /** Images to send. For the associated persons of a business, Harbor rejects parts that are not listed here. */
+  required_parts: ("FRONT" | "BACK" | (string & {}))[];
+  back_required: boolean;
+}
+
+/**
+ * Payout details of a recipient: a flat map of `destination.*` paths, not a nested object. The paths depend on the
+ * payout method: read them from `quotes.getRequirements()`. Any `destination.*` path is accepted here; the named ones
+ * are the most common.
+ */
+export interface RecipientPayload {
+  "destination.beneficiary_info.beneficiary_name"?: string | undefined;
+  "destination.beneficiary_info.beneficiary_address.street"?: string | undefined;
+  "destination.beneficiary_info.beneficiary_address.city"?: string | undefined;
+  "destination.beneficiary_info.beneficiary_address.state_province"?: string | undefined;
+  "destination.beneficiary_info.beneficiary_address.postal_code"?: string | undefined;
+  /** ISO 3166-1 alpha-2 country code. */
+  "destination.beneficiary_info.beneficiary_address.country"?: string | undefined;
+  "destination.payout_instrument.account_holder_name"?: string | undefined;
+  "destination.payout_instrument.bank_name"?: string | undefined;
+  /** For SEPA, the IBAN. */
+  "destination.payout_instrument.account_number"?: string | undefined;
+  "destination.payout_instrument.swift_code"?: string | undefined;
+  /** Blockchain address, for a payout to a wallet. */
+  "destination.payout_instrument.address"?: string | undefined;
+  "destination.payout_instrument.address_memo"?: string | undefined;
+  "destination.transfer_purpose"?: TransferPurpose | (string & {}) | undefined;
+  /** `true` when the customer pays themselves, `false` when they pay someone else. */
+  "destination.is_self_transfer"?: boolean | undefined;
+  [path: `destination.${string}`]: unknown;
+}
+
+/** A saved payout destination that belongs to the application. */
+export interface Recipient {
+  object: "recipient";
+  uuid: string;
+  /**
+   * Returned by `recipients.get()` only. Always `null` for a recipient of the application.
+   * @remarks Sources disagree: a string in the schema of the API reference, `null` in its example.
+   */
+  customer_uuid?: string | null;
+  name: string;
+  payload: RecipientPayload;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Body for `POST /api/v1/applications/recipients`. */
+export interface CreateRecipientRequest {
+  /** Max 255 characters. Must be unique within your application. */
+  name: string;
+  payload: RecipientPayload;
+}
+
+/** Body for `PUT /api/v1/applications/recipients/{uuid}`. Leave out a field to keep its saved value. */
+export interface UpdateRecipientRequest {
+  /** Max 255 characters. Harbor accepts `null` but does not document its effect. */
+  name?: string | null | undefined;
+  /**
+   * Replaces the saved payload in full. Harbor accepts `null` but does not document its effect.
+   *
+   * @remarks Sources disagree: the recipients guide says to leave it out to change only the name, the API reference says
+   * to send the complete set of fields every time.
+   */
+  payload?: RecipientPayload | null | undefined;
+}
+
+/** Query parameters for `GET /api/v1/applications/recipients`. */
+export interface ListRecipientsParams {
+  /**
+   * Page number, starting at 1.
+   * @remarks Documented in the Harbor guides only.
+   */
+  page?: number | undefined;
+}
+
+/** Response of `DELETE /api/v1/applications/recipients/{uuid}`. */
+export interface DeleteRecipientResponse {
+  message: string;
+  /** @remarks Sources disagree: a string in the schema of the API reference, `null` in its example. */
+  data: null;
+}
+
+/** The application that an API key belongs to. */
+export interface ApplicationInfo {
+  uuid: string;
+  name: string;
+  is_active: boolean;
+  is_fee_configured: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 // ─── Pagination ───────────────────────────────────────────────────────────────
 
 /** Top-level `links` of a page-numbered list response. */
