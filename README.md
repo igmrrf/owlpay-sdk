@@ -74,6 +74,8 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.lookups` | List accepted countries, subdivisions, industries, occupations, job titles and identity documents |
 | `sdk.recipients` | Save, list, update and delete payout destinations to reuse in transfers |
 | `sdk.application` | Get your application's name and status |
+| `sdk.depositAccounts` | Create and manage deposit accounts: bank deposits sent on as USDC |
+| `sdk.balanceAccounts` | Request a USD balance account; balance, transactions and USDC top-ups |
 
 ## Customers
 
@@ -185,6 +187,80 @@ console.log(claim.reference_id, claim.daily_remaining); // top-level fields, no 
 ```
 
 `amount` is a string from `0.01` to `500.00` with at most 2 decimals. Each application gets 500 per chain and currency per day, reset at midnight UTC; over that, the call throws an `OwlPayAPIError` with code `7001`. USDT is only available on `ethereum`. `sdk.faucet.claimUsdc` still works but is deprecated.
+
+## Deposit accounts
+
+A deposit account is a bank account for one verified customer. OwlPay converts each deposit to USDC and sends it to the `destination`.
+
+```ts
+const { data: depositAccount } = await sdk.depositAccounts.create(customer.uuid, {
+  source_country: 'US',
+  destination: {
+    type: 'external_address', // or { type: 'wallet', wallet_uuid }
+    chain: 'ethereum',
+    address: '0xYourWallet',
+    transfer_purpose: 'TRANSFER_TO_OWN_ACCOUNT', // any other purpose also needs is_self_transfer and beneficiary_info
+    beneficiary_receiving_wallet_type: 'non_custodial',
+    beneficiary_institution_name: 'Self-hosted wallet',
+  },
+  commission: { percentage: 0.5 },
+});
+
+// Bank details for the payer: null until the status is 'active'
+const { data: current } = await sdk.depositAccounts.get(depositAccount.id);
+console.log(current.status, current.deposit_instructions?.account_number);
+
+// Every deposit account of the customer, page by page
+for await (const item of sdk.depositAccounts.iterate(customer.uuid)) {
+  console.log(item.id, item.status);
+}
+
+// Sandbox only: simulate a deposit into an active account
+await sdk.depositAccounts.simulatePayment(depositAccount.id, { amount: 1000, method: 'DOMESTIC_WIRE' });
+
+// Close the account. This cannot be undone.
+await sdk.depositAccounts.update(depositAccount.id, { status: 'disabled' });
+```
+
+`update` also changes the `destination` or the `commission`. Send the full `destination`: OwlPay does not document what happens to fields you leave out. It replaces the whole commission, so a field you leave out is reset to zero. The commission of a deposit account comes back as numbers, as OwlPay documents it, not as decimal strings.
+
+## Balance accounts
+
+A balance account holds a USD balance for one customer. Every method takes the customer's uuid.
+
+```ts
+await sdk.balanceAccounts.request(customer.uuid, { topup_fee: { fixed: '5.00', bps: 0 } }); // topup_fee is optional
+
+// Bank details and balance exist only when the status is 'active'
+const { data: balanceAccount } = await sdk.balanceAccounts.get(customer.uuid);
+if (balanceAccount.status === 'active') {
+  console.log(balanceAccount.account_number, balanceAccount.balance.spendable);
+} else {
+  console.log(balanceAccount.status, balanceAccount.unavailable_reason);
+}
+
+// Top up with USDC: only on the listed chains, and at least `minimum`
+const { data: addresses, minimum } = await sdk.balanceAccounts.getDepositAddresses(customer.uuid);
+console.log(addresses[0]?.address, addresses[0]?.chains, minimum);
+
+// One page, then the next one
+const latest = await sdk.balanceAccounts.listTransactions(customer.uuid, { limit: 50 });
+const older = latest.next_cursor
+  ? await sdk.balanceAccounts.listTransactions(customer.uuid, { limit: 50, cursor: latest.next_cursor })
+  : null;
+console.log(latest.data.length, older?.data.length);
+
+// Every item, page by page, or in one array
+for await (const transaction of sdk.balanceAccounts.iterateTransactions(customer.uuid)) {
+  console.log(transaction.type, transaction.amount); // signed decimal string
+}
+const cryptoDeposits = await sdk.balanceAccounts.listAllCryptoDeposits(customer.uuid);
+
+// Sandbox only: simulate a bank transfer into an active account
+await sdk.balanceAccounts.simulatePayment(customer.uuid, { amount: 3000 });
+```
+
+`next_cursor` is `null` on the last page. These lists return a `CursorPage<T>`: `{ data, next_cursor }`. The iterators stop when `next_cursor` is `null` or missing, or repeats a cursor that was already used. They do not throw when a cursor is missing or repeated, so a list can then be incomplete. The walker is exported as `paginateCursor`.
 
 ## Quotes
 
@@ -331,7 +407,7 @@ console.log(app.name, app.is_active, app.is_fee_configured);
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers`, `sdk.wallets`, `sdk.transfers` and `sdk.documents` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers`, `sdk.wallets`, `sdk.transfers`, `sdk.documents` and `sdk.depositAccounts` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
 
 A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 

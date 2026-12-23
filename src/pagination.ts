@@ -65,3 +65,41 @@ export async function collectAll<T>(items: AsyncIterable<T>): Promise<T[]> {
   for await (const item of items) out.push(item);
   return out;
 }
+
+/** One page of a list endpoint that uses cursors instead of page numbers. */
+export interface CursorPage<T> {
+  data: T[];
+  /** Pass it as `cursor` to get the next page. `null` on the last page. */
+  next_cursor: string | null;
+}
+
+/**
+ * Walk a cursor list endpoint and yield every item.
+ *
+ * Starts at `params.cursor` (default: the first page) and passes each `next_cursor` on as `cursor`, until
+ * `next_cursor` is `null`, missing or empty, or is a cursor that was already requested.
+ *
+ * An empty page does not stop the walk. Does not mutate `params`. Errors from `fetchPage` propagate.
+ *
+ * @param fetchPage - Fetches one page for the given params (e.g. a service's `list...` method).
+ * @param params - Filters plus an optional starting `cursor`.
+ */
+export async function* paginateCursor<
+  T,
+  const P extends object = { cursor?: string | null | undefined },
+>(
+  fetchPage: (params: P & { cursor?: string | null | undefined }) => Promise<CursorPage<T>>,
+  params?: P & { cursor?: string | null | undefined },
+): AsyncGenerator<T, void, undefined> {
+  const requested = new Set<string>();
+  let query = { ...params } as P & { cursor?: string | null | undefined };
+  for (;;) {
+    if (query.cursor) requested.add(query.cursor);
+    const res = await fetchPage(query);
+    if (Array.isArray(res?.data)) yield* res.data;
+
+    const next = res?.next_cursor;
+    if (typeof next !== "string" || next === "" || requested.has(next)) return;
+    query = { ...query, cursor: next };
+  }
+}

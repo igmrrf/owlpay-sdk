@@ -33,6 +33,10 @@ export { FaucetService } from './services/faucet.service.ts';
 export { LookupsService } from './services/lookups.service.ts';
 export { RecipientsService } from './services/recipients.service.ts';
 export { ApplicationService } from './services/application.service.ts';
+export { DepositAccountsService } from './services/deposit-accounts.service.ts';
+export { BalanceAccountsService } from './services/balance-accounts.service.ts';
+export { paginateCursor } from './pagination.ts';
+export type { CursorPage } from './pagination.ts';
 
 import { OwlPayClient } from './client.ts';
 import type { OwlPayClientOptions } from './client.ts';
@@ -48,6 +52,8 @@ import { FaucetService } from './services/faucet.service.ts';
 import { LookupsService } from './services/lookups.service.ts';
 import { RecipientsService } from './services/recipients.service.ts';
 import { ApplicationService } from './services/application.service.ts';
+import { DepositAccountsService } from './services/deposit-accounts.service.ts';
+import { BalanceAccountsService } from './services/balance-accounts.service.ts';
 
 export interface OwlPaySDK {
   customers: CustomersService;
@@ -62,6 +68,8 @@ export interface OwlPaySDK {
   lookups: LookupsService;
   recipients: RecipientsService;
   application: ApplicationService;
+  depositAccounts: DepositAccountsService;
+  balanceAccounts: BalanceAccountsService;
 }
 
 /**
@@ -93,5 +101,7 @@ export function createOwlPaySDK(
     lookups: new LookupsService(client),
     recipients: new RecipientsService(client),
     application: new ApplicationService(client),
+    depositAccounts: new DepositAccountsService(client),
+    balanceAccounts: new BalanceAccountsService(client),
   };
 }
