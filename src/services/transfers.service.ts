@@ -1,7 +1,9 @@
 import type {
+  AnswerRfiRequest,
   CreateTransferRequest,
   ListTransfersParams,
   Paginated,
+  RfiResponse,
   Transfer,
   TransferDocumentsResponse,
   TransferResponse,
@@ -9,6 +11,7 @@ import type {
 } from '../types.ts';
 import type { OwlPayClient } from '../client.ts';
 import { collectAll, paginate, toQueryParams } from '../pagination.ts';
+import { hasRfiFiles, rfiForm } from '../rfi-form.ts';
 
 export class TransfersService {
   constructor(private client: OwlPayClient) {}
@@ -85,6 +88,37 @@ export class TransfersService {
   listDocuments(transferUuid: string): Promise<TransferDocumentsResponse> {
     return this.client.get<TransferDocumentsResponse>(
       `/api/v2/transfers/${encodeURIComponent(transferUuid)}/documents`,
+    );
+  }
+
+  /**
+   * Get the open request for information (RFI) of a transfer. The transfer stops in `request_for_information` until it is
+   * answered. A `cpn` RFI must be answered before its `expire_date`, or Harbor rejects the transfer.
+   *
+   * Throws an `OwlPayAPIError` with code `2001` when the transfer has no open RFI.
+   */
+  getRfi(transferUuid: string): Promise<RfiResponse> {
+    return this.client.get<RfiResponse>(`/api/v2/transfers/${encodeURIComponent(transferUuid)}/rfi`);
+  }
+
+  /**
+   * Answer the open RFI of a transfer. This works only once per RFI, so send every answer and file in one call. Sent as
+   * JSON, or as `multipart/form-data` when there are files.
+   *
+   * For a `cpn` RFI, pass one file per question and no array. Harbor rejects bad answers with `422`: the reasons are in
+   * `errors`, or in `details` of the error `body`. It answers `409` when the RFI was already answered or is in
+   * `requires_manual_review`.
+   * @example
+   * await sdk.transfers.answerRfi(transferUuid, {
+   *   answers: { SOURCE_OF_FUNDS: 'Business revenue' },
+   *   files: { PROOF_OF_FUNDS: { file: await readFile('proof.pdf'), fileName: 'proof.pdf' } },
+   * });
+   */
+  async answerRfi(transferUuid: string, req: AnswerRfiRequest, idempotencyKey?: string): Promise<RfiResponse> {
+    return this.client.post<RfiResponse>(
+      `/api/v2/transfers/${encodeURIComponent(transferUuid)}/rfi/answer`,
+      hasRfiFiles(req) ? rfiForm(req) : { answers: req.answers ?? {} },
+      idempotencyKey ? { idempotencyKey } : {},
     );
   }
 
