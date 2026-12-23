@@ -1,3 +1,5 @@
+import type { FileInput } from "./file-input.ts";
+
 // ─── Customer Types ───────────────────────────────────────────────────────────
 
 /**
@@ -212,6 +214,125 @@ export interface CustomerAgreementLinkResponse {
     /** A new link on every call. Append `&theme=light|dark|auto` to theme the page. */
     agreement_link: string;
   };
+}
+
+// ─── Customer Document Types ──────────────────────────────────────────────────
+
+/** Open union: Harbor can add document types. `documents.types()` returns the current ones. */
+export type DocumentType =
+  | "INVOICE"
+  | "ID_DOCUMENT"
+  | "PROOF_OF_ADDRESS"
+  | "FORMATION_DOCUMENT"
+  | "ORG_STRUCTURE"
+  | "BENEFICIARY_OWNERS_IDENTITY_DOCUMENT"
+  | "CONTRACT"
+  | "AGREEMENT"
+  | "BILL_OF_LADING_OR_TRANSPORT_DOCUMENTS"
+  | "ADDITIONAL_DOCUMENTS"
+  | (string & {});
+
+/** One entry of `document_types` in {@link DocumentTypesResponse}. */
+export interface DocumentTypeInfo {
+  value: DocumentType;
+  /** Display name, such as `Passport / ID card`. */
+  label: string;
+  /**
+   * `true`: the document describes one payment and can be attached to one transfer only. `false`: it can be attached to
+   * several transfers until it expires.
+   */
+  transaction_scoped: boolean;
+  /** `true`: `description` is required on upload. */
+  requires_description: boolean;
+}
+
+/** Current file limits, from {@link DocumentTypesResponse}. */
+export interface DocumentLimits {
+  /** Lower case, without a dot, such as `pdf`. */
+  allowed_extensions: string[];
+  max_file_size_bytes: number;
+  /** Applies to images only. */
+  min_image_size_bytes: number;
+  /**
+   * @remarks Sources disagree: the API reference example for this field is 500; the Harbor guides show 255, which is
+   * also the limit that the API reference gives for the upload itself.
+   */
+  max_description_length: number;
+  max_files_per_type_per_transfer: number;
+  max_documents_per_transfer: number;
+  expires_after_days: number;
+}
+
+/** Response of `GET /api/v1/customers/document-types`. */
+export interface DocumentTypesResponse {
+  data: {
+    document_types: DocumentTypeInfo[];
+    limits: DocumentLimits;
+  };
+}
+
+/** Input of `documents.upload`. The SDK sends it as `multipart/form-data`. */
+export interface UploadDocumentRequest {
+  /**
+   * The file contents: PDF, JPG or PNG, up to 8 MB; images at least 100 KB. The SDK does not check this. Read the live
+   * limits from `documents.types()`.
+   */
+  file: FileInput;
+  /**
+   * File name with its extension, such as `invoice.pdf`. Defaults to `file.name` when `file` is a `File`. Required for
+   * any other input: without a name the upload throws before anything is sent.
+   */
+  fileName?: string | undefined;
+  document_type: DocumentType;
+  /**
+   * Required when `document_type` is `ADDITIONAL_DOCUMENTS`, or any other type with `requires_description: true` in
+   * `documents.types()`. `null` is not sent.
+   *
+   * @remarks Sources disagree: the API reference and the Harbor guides give a maximum of 255 characters for the upload;
+   * the API reference example of `documents.types()` gives 500 (`limits.max_description_length`). 255 is the safe limit.
+   */
+  description?: string | null | undefined;
+}
+
+/** A document that belongs to a customer. */
+export interface CustomerDocument {
+  /** `doc_...`. Pass it in `compliance_document_ids`, or to `transfers.attachDocuments`. */
+  id: string;
+  document_type: DocumentType;
+  description: string | null;
+  file_name: string;
+  mime_type: string;
+  /** In bytes. */
+  size: number;
+  /** 7 days after the upload. An expired document cannot be attached to a transfer. */
+  expires_at: string;
+  is_expired: boolean;
+  /** IDs of the transfers that the document is attached to. */
+  transfers: string[];
+  created_at: string;
+}
+
+export interface CustomerDocumentResponse {
+  data: CustomerDocument;
+}
+
+/** Response of `transfers.attachDocuments` and `transfers.listDocuments`. Not paginated. */
+export interface TransferDocumentsResponse {
+  data: CustomerDocument[];
+}
+
+/** Query params of `GET /api/v1/customers/{uuid}/documents`. */
+export interface ListDocumentsParams {
+  document_type?: DocumentType | undefined;
+  /** Only documents attached to this transfer. */
+  transfer_id?: string | undefined;
+  /**
+   * Page number, starting at 1. Page size is set by the server.
+   *
+   * @remarks Sources disagree: the API reference does not list this query parameter, but the pagination links in its
+   * example response use it.
+   */
+  page?: number | undefined;
 }
 
 // ─── Bank Account Types ───────────────────────────────────────────────────────

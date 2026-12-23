@@ -63,6 +63,7 @@ const production = createOwlPaySDK('key', 'production');
 | Property | Description |
 |----------|-------------|
 | `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
+| `sdk.documents` | Upload, list and delete a customer's supporting documents |
 | `sdk.bankAccounts` | Link bank accounts via widget |
 | `sdk.cards` | Bind and manage debit cards |
 | `sdk.wallets` | Create, list and update crypto wallets |
@@ -109,6 +110,39 @@ Some Customer fields differ between OwlPay's API reference and its guides, so th
 - `state` (`not_started`, `in_progress`, `pending_review`, `verified`, `update_required`, `declined`, `suspended`) is documented in the guides only.
 - `first_name`, `last_name` and `birth_date` are `null` or absent for business customers.
 - `birth_date` is optional on create. The guides say individuals must send it; the reference says only KYC-delegated applications need it.
+
+## Documents
+
+Upload a customer's supporting documents ahead of time, then attach them to transfers. Documents expire 7 days after upload.
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+// Current document types and file limits
+const { data: { document_types, limits } } = await sdk.documents.types();
+
+const { data: invoice } = await sdk.documents.upload(customer.uuid, {
+  file: await readFile('invoice.pdf'), // Blob, File, Uint8Array (Buffer) or ArrayBuffer
+  fileName: 'invoice.pdf',             // optional for a File, which has its own name
+  document_type: 'INVOICE',
+});
+
+// Attach to an existing transfer, or send the IDs in compliance_document_ids to transfers.create
+await sdk.transfers.attachDocuments(transfer.uuid, [invoice.id]);
+const { data: attached } = await sdk.transfers.listDocuments(transfer.uuid);
+
+// Every invoice of a customer, page by page. Also: list() for one page, listAll() for an array
+for await (const doc of sdk.documents.iterate(customer.uuid, { document_type: 'INVOICE' })) {
+  console.log(doc.id, doc.file_name, doc.expires_at);
+}
+
+// Only possible until the document is submitted for review
+await sdk.documents.delete(customer.uuid, invoice.id);
+```
+
+- `description` is required when `document_type` is `ADDITIONAL_DOCUMENTS`. Keep it within 255 characters: OwlPay's documentation gives both 255 and 500 as the limit.
+- OwlPay accepts PDF, JPG and PNG files up to 8 MB, and images of at least 100 KB. The SDK does not check this, so a rejected file throws an `OwlPayAPIError` with code `2005`. The SDK throws by itself only when the file has no name.
+- `list` filters: `document_type`, `transfer_id` and `page`.
 
 ## Wallets
 
@@ -231,7 +265,7 @@ const matches = await sdk.transfers.listAll({ application_transfer_uuid: 'your-t
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers`, `sdk.wallets` and `sdk.transfers` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers`, `sdk.wallets`, `sdk.transfers` and `sdk.documents` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
 
 A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 
