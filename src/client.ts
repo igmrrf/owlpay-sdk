@@ -60,6 +60,22 @@ function retryDelay(err: unknown, retryCount: number): number {
 }
 
 /**
+ * Reject a path that the URL parser would turn into another endpoint, e.g. `/customers/..` when an ID is `..`.
+ * The parser drops tab, CR and LF, trims other control characters and spaces at the end, reads `\` as `/` and `%2e`
+ * as `.`, so the check does the same. Without a leading slash the path would extend the host, and `@host/x` would send
+ * the API key elsewhere. The errors leave the path out, because it can contain IDs.
+ */
+function assertSafePath(path: string): void {
+  if (!path.startsWith('/')) throw new Error('OwlPay request path must start with "/".');
+  const [pathname = ''] = path.replace(/[\t\r\n]/g, '').split(/[?#]/);
+  // The lookbehind keeps a long run of spaces inside the path from backtracking.
+  const segments = pathname.replace(/(?<![\0- ])[\0- ]+$/, '').split(/[\\/]/).slice(1);
+  if (segments.some((segment) => /^(\.|%2e){0,2}$/i.test(segment))) {
+    throw new Error('OwlPay request path has an empty, "." or ".." segment. Check that every ID you pass is valid.');
+  }
+}
+
+/**
  * Low-level HTTP client for the OwlPay Harbor API.
  * Handles authentication, idempotency keys, and automatic retries.
  * @param apiKey - Your OwlPay API key. Store in an environment variable; never hard-code.
@@ -105,6 +121,7 @@ export class OwlPayClient {
    * A `FormData` body is sent as `multipart/form-data`; any other body is sent as JSON.
    * With `responseType: 'bytes'` the result is the raw response body, whatever its `Content-Type`.
    * Otherwise it is the parsed JSON, or `undefined` for a 204.
+   * Rejects without sending anything when `path` has no leading slash, or has an empty, `.` or `..` segment.
    */
   request(method: Method, path: string, body: unknown, options: BytesRequestOptions): Promise<Uint8Array>;
   request<T>(method: Method, path: string, body?: unknown, options?: JsonRequestOptions): Promise<T>;
@@ -116,6 +133,7 @@ export class OwlPayClient {
     body?: unknown,
     options: JsonRequestOptions | BytesRequestOptions = {},
   ): Promise<unknown> {
+    assertSafePath(path);
     const asBytes = options.responseType === 'bytes';
     const isForm = body instanceof FormData;
     const isMutating = ['POST', 'PATCH', 'PUT'].includes(method);

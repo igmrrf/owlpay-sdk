@@ -402,6 +402,10 @@ try {
 
 Check `OwlPayRateLimitError` before `OwlPayAPIError`, because it is a subclass. Existing `err as OwlPayError` casts still work. The codes are listed in OwlPay's [error code table](https://harbor-developers.owlpay.com/docs/error-codes).
 
+### Invalid IDs
+
+An ID that is empty, `.` or `..` would change which endpoint a request reaches. Methods that take an ID reject with a plain `Error` in that case, and send nothing. The same goes for a path with an empty, `.` or `..` segment that you pass to the [low-level client](#low-level-client), including a trailing slash. A path must also start with `/`, because it is joined straight onto the host. Other values are not checked, so validate IDs that come from your users.
+
 ### Retries and timeouts
 
 Rate limits, `5xx` responses, code `2004`, timeouts and network errors are retried up to 3 times, for every method. The wait is about 1s, 2s, then 4s (with jitter), or the `Retry-After` header when the response has one. Other `4xx` responses are never retried.
@@ -461,6 +465,7 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `WebhookEventType` accepts any string, because OwlPay can add events. An exhaustive `switch` or `Record` over it needs a default case.
 - `webhooks.list` returns a page type with `links` and `meta` always set. Mocks and overrides that return only `data` must add them.
 - `notification_types` is optional in `CreateSubscriptionRequest`, as in the API. Code that reads it from that type must handle `undefined`.
+- An ID that is empty, `.` or `..` now throws before anything is sent. It used to reach another endpoint. See [Invalid IDs](#invalid-ids).
 
 ## Low-level client
 
