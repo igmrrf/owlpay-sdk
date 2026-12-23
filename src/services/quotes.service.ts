@@ -4,8 +4,8 @@ import type { OwlPayClient } from '../client.ts';
 export class QuotesService {
   constructor(private client: OwlPayClient) {}
 
-  create(req: QuoteRequest): Promise<QuoteResponse> {
-    return this.client.post<QuoteResponse>('/api/v2/transfers/quotes', req);
+  create(req: QuoteRequest, idempotencyKey?: string): Promise<QuoteResponse> {
+    return this.client.post<QuoteResponse>('/api/v2/transfers/quotes', req, idempotencyKey ? { idempotencyKey } : {});
   }
 
   getRequirements(quoteId: string): Promise<Record<string, unknown>> {

@@ -34,8 +34,13 @@ export class WalletsService {
   update(
     uuid: string,
     data: { description?: string | undefined; meta_data?: Record<string, unknown> | undefined },
+    idempotencyKey?: string,
   ): Promise<{ data: Wallet }> {
-    return this.client.patch<{ data: Wallet }>(`/api/v1/wallets/${encodeURIComponent(uuid)}`, data);
+    return this.client.patch<{ data: Wallet }>(
+      `/api/v1/wallets/${encodeURIComponent(uuid)}`,
+      data,
+      idempotencyKey ? { idempotencyKey } : {},
+    );
   }
 
   getBalances(uuid: string): Promise<{ data: WalletBalance[] }> {

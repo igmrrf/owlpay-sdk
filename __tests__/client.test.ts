@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach, afterEach } from 'bun:test';
 import { OwlPayClient } from '../src/client.ts';
+import type { OwlPayError } from '../src/errors.ts';
 
 const originalFetch = globalThis.fetch;
 const originalSetTimeout = globalThis.setTimeout;
@@ -58,7 +59,7 @@ describe('OwlPayClient', () => {
   // ── GET request ─────────────────────────────────────────────────────────────
 
   test('GET sets X-API-KEY header', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({});
@@ -70,7 +71,7 @@ describe('OwlPayClient', () => {
   });
 
   test('GET does not add X-Idempotency-Key', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({});
@@ -110,7 +111,7 @@ describe('OwlPayClient', () => {
   // ── POST request ─────────────────────────────────────────────────────────────
 
   test('POST auto-generates UUID idempotency key', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({ data: {} });
@@ -124,7 +125,7 @@ describe('OwlPayClient', () => {
   });
 
   test('POST preserves custom idempotency key', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({ data: {} });
@@ -151,7 +152,7 @@ describe('OwlPayClient', () => {
   // ── PATCH request ────────────────────────────────────────────────────────────
 
   test('PATCH adds X-Idempotency-Key', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({ data: {} });
@@ -160,6 +161,23 @@ describe('OwlPayClient', () => {
     const client = new OwlPayClient('test-api-key', 'sandbox');
     await client.patch('/api/v1/wallets/wallet_123', { description: 'updated' });
     expect(capturedHeaders?.get('X-Idempotency-Key')).not.toBeNull();
+  });
+
+  // ── PUT request ──────────────────────────────────────────────────────────────
+
+  test('PUT sends the method, body and idempotency key', async () => {
+    let captured: RequestInit | undefined;
+    globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      captured = init;
+      return jsonResponse({ data: { ok: true } });
+    }) as unknown as typeof fetch;
+
+    const client = new OwlPayClient('test-api-key', 'sandbox');
+    const result = await client.put<{ data: { ok: boolean } }>('/api/v1/x', { a: 1 }, { idempotencyKey: 'put-key' });
+    expect(result.data.ok).toBe(true);
+    expect(captured?.method).toBe('PUT');
+    expect(captured?.body).toBe('{"a":1}');
+    expect(new Headers(captured?.headers).get('X-Idempotency-Key')).toBe('put-key');
   });
 
   // ── DELETE request ───────────────────────────────────────────────────────────
@@ -177,7 +195,7 @@ describe('OwlPayClient', () => {
   });
 
   test('DELETE does not add X-Idempotency-Key', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({});
@@ -324,7 +342,7 @@ describe('OwlPayClient', () => {
   // ── Content-Type header ──────────────────────────────────────────────────────
 
   test('GET does not send Content-Type header', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({});
@@ -336,7 +354,7 @@ describe('OwlPayClient', () => {
   });
 
   test('DELETE does not send Content-Type header', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({});
@@ -348,7 +366,7 @@ describe('OwlPayClient', () => {
   });
 
   test('POST sends Content-Type: application/json', async () => {
-    let capturedHeaders: Headers | null = null;
+    let capturedHeaders = null as Headers | null;
     globalThis.fetch = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers as HeadersInit);
       return jsonResponse({ data: {} });
@@ -363,7 +381,7 @@ describe('OwlPayClient', () => {
 
   test('error.code is populated from response body code field', async () => {
     globalThis.fetch = mock(async () =>
-      jsonResponse({ message: 'Validation failed', code: 'INVALID_AMOUNT' }, 422),
+      jsonResponse({ message: 'Validation failed', code: 2005 }, 422),
     ) as unknown as typeof fetch;
 
     const client = new OwlPayClient('test-api-key', 'sandbox');
@@ -371,7 +389,7 @@ describe('OwlPayClient', () => {
       await client.post('/api/v1/test', {});
       expect(true).toBe(false); // unreachable
     } catch (err) {
-      expect((err as { code?: string }).code).toBe('INVALID_AMOUNT');
+      expect((err as OwlPayError).code).toBe(2005);
     }
   });
 
@@ -385,7 +403,7 @@ describe('OwlPayClient', () => {
       await client.get('/api/v1/test');
       expect(true).toBe(false); // unreachable
     } catch (err) {
-      expect((err as { code?: string }).code).toBeUndefined();
+      expect((err as OwlPayError).code).toBeUndefined();
     }
   });
 });
