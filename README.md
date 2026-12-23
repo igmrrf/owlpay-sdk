@@ -56,7 +56,7 @@ const sandbox    = createOwlPaySDK('key', 'sandbox');     // default
 const production = createOwlPaySDK('key', 'production');
 ```
 
-> **Note:** `sdk.faucet` and `sdk.transfers.simulatePaid/simulateSettled/simulateCompleted` are sandbox-only and will throw if called against a production client.
+> **Note:** `sdk.faucet`, `sdk.transfers.simulatePaid/simulateSettled/simulateCompleted`, `sdk.depositAccounts.simulatePayment` and `sdk.balanceAccounts.simulatePayment` are sandbox-only and will throw if called against a production client.
 
 ## Services
 
@@ -78,6 +78,8 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.application` | Get your application's name and status |
 | `sdk.depositAccounts` | Create and manage deposit accounts: bank deposits sent on as USDC |
 | `sdk.balanceAccounts` | Request a USD balance account; balance, transactions and USDC top-ups |
+
+`customers`, `wallets`, `transfers`, `webhooks`, `recipients` and `depositAccounts` have `get(id)` to fetch one item. For a bank account, use `sdk.bankAccounts.get(customerUuid, accountId)`.
 
 ## Customers
 
@@ -261,6 +263,14 @@ await sdk.bankAccounts.sync(customer.uuid);
 const { data: update } = await sdk.bankAccounts.getUpdateWidgetUrl(customer.uuid, 'clbacc_...');
 console.log(update.widget_url);
 
+// Bind a card: send the customer to `url`. Then list the cards and their status
+const { data: card } = await sdk.cards.bind(customer.uuid, {
+  redirect_url: { success: 'https://example.com/bound', failed: 'https://example.com/failed' },
+});
+console.log(card.url);
+const { data: cards } = await sdk.cards.list(customer.uuid);
+console.log(cards[0]?.status, cards[0]?.last4_digits);
+
 // Unlink a bank account or a card
 await sdk.bankAccounts.unlink(customer.uuid, 'clbacc_...');
 await sdk.cards.unlink(customer.uuid, 'card_...');
@@ -288,6 +298,10 @@ await sdk.wallets.update(wallet.uuid, {
 for await (const w of sdk.wallets.iterate()) {
   console.log(w.uuid, w.address);
 }
+
+// One balance per asset, as decimal strings
+const { data: balances } = await sdk.wallets.getBalances(wallet.uuid);
+console.log(balances[0]?.asset, balances[0]?.total_amount);
 
 await sdk.wallets.delete(wallet.uuid);
 ```
@@ -376,7 +390,11 @@ console.log(latest.data.length, older?.data.length);
 for await (const transaction of sdk.balanceAccounts.iterateTransactions(customer.uuid)) {
   console.log(transaction.type, transaction.amount); // signed decimal string
 }
-const cryptoDeposits = await sdk.balanceAccounts.listAllCryptoDeposits(customer.uuid);
+const allTransactions = await sdk.balanceAccounts.listAllTransactions(customer.uuid);
+
+// USDC top-ups work the same way: listCryptoDeposits, iterateCryptoDeposits and listAllCryptoDeposits
+const { data: cryptoDeposits } = await sdk.balanceAccounts.listCryptoDeposits(customer.uuid, { limit: 50 });
+console.log(allTransactions.length, cryptoDeposits[0]?.status, cryptoDeposits[0]?.tx_hash);
 
 // Sandbox only: simulate a bank transfer into an active account
 await sdk.balanceAccounts.simulatePayment(customer.uuid, { amount: 3000 });
@@ -488,13 +506,17 @@ const { data: { card_binding_url } } = await sdk.transfers.reissueCardBinding(tr
 
 // Limits, chains, Travel Rule fields and RTP support
 const { data: onRampRoutes } = await sdk.transfers.getDepositSettings();
+const { data: offRampRoutes } = await sdk.transfers.getWithdrawalSettings();
 const { data: chains } = await sdk.transfers.getSupportedChains(); // { withdraw: [...], deposit: [...] }
 const { data: { travel_rule } } = await sdk.transfers.getTravelRule(); // a JSON Schema
 const { data: rtp } = await sdk.transfers.checkRtpSupport('021000021');
-console.log(card_binding_url, onRampRoutes[0]?.source_amount.max, chains.withdraw, travel_rule.required, rtp.supported);
+console.log(card_binding_url, onRampRoutes[0]?.source_amount.max, offRampRoutes[0]?.source_amount.max);
+console.log(chains.withdraw, travel_rule.required, rtp.supported);
 
-// Sandbox only: skip the settlement of an ACH pull
-await sdk.transfers.simulateSettled(transfer.uuid);
+// Sandbox only
+await sdk.transfers.simulatePaid(transfer.uuid);      // on-ramp by wire, RTP or ACH push: the payment arrived
+await sdk.transfers.simulateSettled(transfer.uuid);   // skip the settlement of an ACH pull
+await sdk.transfers.simulateCompleted(transfer.uuid); // the payout was made
 ```
 
 `cancel` returns a `CancelledTransfer`, which is not assignable to `Transfer`: its payment details can be `null` or missing. The refund `status` and `refund_type` are open unions, because OwlPay can add values. You can compare them with a listed value, but that does not narrow the type, and TypeScript does not report a misspelled value. An exhaustive `switch` needs a `default` case.
@@ -594,7 +616,7 @@ console.log(app.name, app.is_active, app.is_fee_configured);
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers`, `sdk.wallets`, `sdk.transfers`, `sdk.documents` and `sdk.depositAccounts` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers`, `sdk.wallets`, `sdk.transfers`, `sdk.recipients`, `sdk.documents` and `sdk.depositAccounts` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). For `documents` and `depositAccounts`, pass the customer's uuid before `params`. They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
 
 A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 
@@ -632,6 +654,8 @@ await sdk.webhooks.update(subscription.uuid, { name: 'Production events', enable
 for await (const { uuid, endpoint } of sdk.webhooks.iterate()) {
   console.log(uuid, endpoint);
 }
+
+await sdk.webhooks.delete(subscription.uuid);
 ```
 
 `endpoint` and `notification_types` cannot be changed. Create a new subscription and delete the old one instead.
@@ -731,7 +755,7 @@ A rejected transfer sends `transfer.status.rejected`, but its `status` is `rejec
 
 ## Error handling
 
-Every failed request throws an `OwlPayError`. Use `instanceof` to tell the cases apart:
+Every failed request throws an `OwlPayError`, and so does a rejected webhook. Use `instanceof` to tell the cases apart:
 
 | Class | Thrown when | Extra fields |
 |-------|-------------|--------------|
@@ -740,6 +764,7 @@ Every failed request throws an `OwlPayError`. Use `instanceof` to tell the cases
 | `OwlPayRateLimitError` | The rate limit was hit (extends `OwlPayAPIError`) | same as `OwlPayAPIError` |
 | `OwlPayTimeoutError` | No complete response within `timeoutMs` | |
 | `OwlPayNetworkError` | The connection failed | `cause` (the original error) |
+| `OwlPayWebhookError` | `parseWebhookEvent` rejected a webhook (see [Webhook verification](#webhook-verification)) | `reason` |
 
 ```ts
 import { OwlPayAPIError, OwlPayNetworkError, OwlPayRateLimitError, OwlPayTimeoutError } from 'owlpay-sdk';
