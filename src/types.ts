@@ -1421,6 +1421,366 @@ export interface ApplicationInfo {
   updated_at: string;
 }
 
+// ─── Deposit Account Types ────────────────────────────────────────────────────
+
+/** Chains a deposit account can send USDC to. */
+export type DepositAccountChain = Chain | "base" | "arc";
+
+/** Deposit account status. `disabled` is final. Other values can appear, so handle a default case. */
+export type DepositAccountStatus = "provisioning" | "active" | "disabled" | "failed" | (string & {});
+
+export type BeneficiaryReceivingWalletType = "custodial" | "non_custodial" | "exchange" | "other";
+
+/** Identity details of the beneficiary of a deposit account. */
+export interface DepositAccountBeneficiaryInfo {
+  /** Full name. Max 255 characters. */
+  beneficiary_name: string;
+  /** `YYYY-MM-DD`. */
+  beneficiary_dob: string;
+  /** Max 255 characters. */
+  beneficiary_id_doc_number: string;
+  beneficiary_address: {
+    street: string;
+    city: string;
+    /** Required for countries that have ISO 3166-2 subdivisions. */
+    state_province?: string | null | undefined;
+    postal_code: string;
+    /** ISO 3166-1 alpha-2 code. */
+    country: string;
+  };
+}
+
+/** Where a deposit account sends the USDC: a Harbor wallet, or an address on a chain. */
+export type DepositAccountTarget =
+  | {
+      type: "wallet";
+      /** An existing Harbor wallet. */
+      wallet_uuid: string;
+      /** Memo or destination tag. Max 255 characters. */
+      memo?: string | null | undefined;
+    }
+  | {
+      type: "external_address";
+      chain: DepositAccountChain;
+      /** Harbor checks it against `chain`. */
+      address: string;
+      /** Memo or destination tag. Max 255 characters. */
+      memo?: string | null | undefined;
+    };
+
+/**
+ * `destination` of {@link CreateDepositAccountRequest}.
+ *
+ * With `transfer_purpose: "TRANSFER_TO_OWN_ACCOUNT"` the beneficiary is the customer: Harbor fills in the beneficiary
+ * from the verified KYC data and rejects a request that has `beneficiary_info`. Every other purpose needs
+ * `beneficiary_info` and `is_self_transfer`.
+ */
+export type CreateDepositAccountDestination = DepositAccountTarget & {
+  /** Default and only value: `"USDC"`. */
+  asset?: "USDC" | undefined;
+  beneficiary_receiving_wallet_type: BeneficiaryReceivingWalletType;
+  /** Institution that holds the receiving wallet. Max 255 characters. */
+  beneficiary_institution_name: string;
+} & (
+    | {
+        transfer_purpose: "TRANSFER_TO_OWN_ACCOUNT";
+        /**
+         * Harbor always sets it to `true` for this purpose.
+         *
+         * @remarks Sources disagree: the API reference marks it as required, but describes it as optional for this
+         * purpose.
+         */
+        is_self_transfer?: true | undefined;
+        /**
+         * Must not be sent for this purpose.
+         *
+         * @remarks Sources disagree: the API reference marks it as required, but its description and the Harbor guides
+         * say that it is rejected for this purpose.
+         */
+        beneficiary_info?: undefined;
+      }
+    | {
+        transfer_purpose: Exclude<TransferPurpose, "TRANSFER_TO_OWN_ACCOUNT">;
+        is_self_transfer: boolean;
+        beneficiary_info: DepositAccountBeneficiaryInfo;
+      }
+  );
+
+/** Your commission on each deposit. A field you leave out counts as zero. */
+export interface DepositAccountCommissionInput {
+  /** 0 to 100, so `1.5` means 1.5%. Sent as a JSON number. */
+  percentage?: number | null | undefined;
+  /**
+   * Fixed fee per deposit in the deposit currency, 0 or more. Sent as a JSON number. Round it to the currency's
+   * precision before passing it.
+   */
+  amount?: number | null | undefined;
+}
+
+/** Body of `POST /api/v1/customers/{customer_uuid}/deposit_accounts`. */
+export interface CreateDepositAccountRequest {
+  /**
+   * ISO 3166-1 alpha-2 country of the customer, used to check eligibility. Default `"US"`. It does not decide where the
+   * bank account is opened: see `deposit_instructions.bank_country`.
+   *
+   * @remarks Sources disagree: the API reference marks it as required, but describes a default.
+   */
+  source_country?: string | undefined;
+  destination: CreateDepositAccountDestination;
+  /** Your own reference. Max 255 characters. */
+  application_reference_id?: string | null | undefined;
+  /** Default: no commission. */
+  commission?: DepositAccountCommissionInput | undefined;
+}
+
+/**
+ * `destination` of {@link UpdateDepositAccountRequest}.
+ *
+ * @remarks Sources disagree: the API reference lists only `type`, `wallet_uuid`, `chain`, `address` and `memo`, but
+ * describes the "same shape as on creation"; the example in the Harbor guides sends the other fields too. Neither says
+ * what happens to a field you leave out.
+ */
+export type UpdateDepositAccountDestination = DepositAccountTarget & {
+  asset?: "USDC" | undefined;
+  transfer_purpose?: TransferPurpose | undefined;
+  is_self_transfer?: boolean | undefined;
+  beneficiary_receiving_wallet_type?: BeneficiaryReceivingWalletType | undefined;
+  beneficiary_institution_name?: string | undefined;
+  /** Must not be sent with `transfer_purpose: "TRANSFER_TO_OWN_ACCOUNT"`. */
+  beneficiary_info?: DepositAccountBeneficiaryInfo | undefined;
+};
+
+interface DepositAccountChanges {
+  /** New destination for later deposits. */
+  destination: UpdateDepositAccountDestination;
+  /** Closes the account. This cannot be undone. */
+  status: "disabled";
+  /** Replaces the whole commission: a field you leave out is reset to zero. */
+  commission: DepositAccountCommissionInput;
+}
+
+/** Body of `PATCH /api/v1/deposit_accounts/{uuid}`. Send at least one field. */
+export type UpdateDepositAccountRequest = {
+  [K in keyof DepositAccountChanges]: Pick<DepositAccountChanges, K> & {
+    [Other in Exclude<keyof DepositAccountChanges, K>]?: DepositAccountChanges[Other] | undefined;
+  };
+}[keyof DepositAccountChanges];
+
+/** Bank details for the payer. */
+export interface DepositInstructions {
+  account_number: string;
+  routing_number: string;
+  bank_name: string;
+  /** ISO 3166-1 alpha-2 country of the receiving bank. */
+  bank_country: string;
+  bank_address: string;
+  account_holder_name: string;
+}
+
+/** An account that receives bank transfers for a customer and sends the money on as USDC. */
+export interface DepositAccount {
+  id: string;
+  object: "customer_deposit_account";
+  customer_id: string;
+  source_country: string;
+  status: DepositAccountStatus;
+  destination: {
+    type: DepositAccountTarget["type"];
+    asset: string;
+    chain: string;
+    address: string;
+    memo: string | null;
+    /** @remarks Sources disagree: the API reference names it in the description of `destination`, not in its fields or examples. */
+    wallet_uuid?: string | null;
+    beneficiary_info: DepositAccountBeneficiaryInfo;
+    transfer_purpose: TransferPurpose;
+    is_self_transfer: boolean;
+    beneficiary_receiving_wallet_type: BeneficiaryReceivingWalletType;
+    beneficiary_institution_name: string;
+  };
+  /** `null` until `status` is `active`. */
+  deposit_instructions: DepositInstructions | null;
+  /** JSON numbers, unlike the commission of a {@link Transfer}. */
+  commission: {
+    percentage: number;
+    /** Fixed fee in USD. */
+    amount: number;
+  };
+  application_reference_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Query parameters of `GET /api/v1/customers/{customer_uuid}/deposit_accounts`. */
+export interface ListDepositAccountsParams {
+  /**
+   * Page number, starting at 1.
+   *
+   * @remarks Sources disagree: the API reference lists it as a body field of this GET request. The SDK sends it as a
+   * query parameter, like `per_page`.
+   */
+  page?: number | undefined;
+  /** Default 15. */
+  per_page?: number | undefined;
+}
+
+/** Body of `POST /api/v1/deposit_accounts/{uuid}/simulate_payment`. */
+export interface SimulateDepositAccountPaymentRequest {
+  /** More than 0. Sent as a JSON number. An `ACH_PUSH` below 1.00 is treated as a micro-deposit. */
+  amount: number;
+  /** `WIRE` is an older name for `DOMESTIC_WIRE`. */
+  method?: "DOMESTIC_WIRE" | "ACH_PUSH" | "WIRE" | null | undefined;
+  /** Max 255 characters. */
+  sender_name?: string | null | undefined;
+}
+
+export interface SimulatedDepositAccountPayment {
+  simulated: boolean;
+  rail_payment_id: string;
+  method: string;
+  /** `micro_deposit` creates no transfer: Harbor sends `bank_account.micro_deposit.received` instead. */
+  classified_as: "deposit" | "micro_deposit" | (string & {});
+}
+
+// ─── Balance Account Types ────────────────────────────────────────────────────
+
+/** Body of `POST /api/v2/customers/{customer_uuid}/balance_account`. */
+export interface RequestBalanceAccountRequest {
+  /** Fee on every top-up, applied when the account opens. Default: `5.00` plus 0 basis points. */
+  topup_fee?:
+    | {
+        /** Fixed fee in USD: a decimal string with at most 2 decimals, such as `"5.00"`. */
+        fixed: string;
+        /** Percentage fee in basis points, 0 to 10000. */
+        bps: number;
+      }
+    | null
+    | undefined;
+}
+
+/** An open balance account. Amounts are USD decimal strings. */
+export interface ActiveBalanceAccount {
+  status: "active";
+  unavailable_reason: null;
+  account_number: string;
+  /** ABA routing number. */
+  routing_number: string;
+  bank_name: string;
+  bank_address: string;
+  /** Legal name or company name of the customer. */
+  account_holder_name: string;
+  /** Charged on every top-up. */
+  topup_fee: {
+    fixed: string;
+    /** Basis points. */
+    bps: number;
+  };
+  balance: {
+    current: string;
+    /** Held by transfers in progress. */
+    reserved: string;
+    /** `current` minus `reserved`. */
+    spendable: string;
+  };
+  activated_at: string;
+}
+
+/** `not_requested`: call `balanceAccounts.request` first. `provisioning`: requested, but not open yet. */
+export interface PendingBalanceAccount {
+  status: "not_requested" | "provisioning";
+  unavailable_reason: null;
+}
+
+/** An account that cannot be opened. */
+export interface UnavailableBalanceAccount {
+  status: "unavailable";
+  unavailable_reason: "application_not_enabled" | "country_not_eligible" | "onboarding_failed" | (string & {});
+}
+
+/**
+ * The USD balance account of a customer. Check `status` first: the bank details, top-up fee and balance exist only when
+ * it is `"active"`. Harbor can add statuses, so handle a default case.
+ */
+export type BalanceAccount = ActiveBalanceAccount | PendingBalanceAccount | UnavailableBalanceAccount;
+
+/** Query parameters of the balance account lists, which use cursors instead of page numbers. */
+export interface BalanceAccountListParams {
+  /** `next_cursor` of the previous page. Leave it out for the first page. */
+  cursor?: string | null | undefined;
+  /** Page size, 1 to 100. Default 20. */
+  limit?: number | undefined;
+}
+
+export interface BalanceAccountTransaction {
+  id: string;
+  group_id: string;
+  /** Harbor shows these two values but does not list them all. */
+  type: "hold" | "topup" | (string & {});
+  /** Harbor shows these two values but does not list them all. */
+  kind: "hold" | "topup" | (string & {});
+  /** Signed decimal string: money in is positive; fees, holds and debits are negative. */
+  amount: string;
+  balance_after: string;
+  /** Such as `"domestic_wire"`. */
+  rail: string | null;
+  counterparty_name: string | null;
+  /** Set when the entry belongs to a transfer paid from the balance. */
+  transfer_uuid: string | null;
+  created_at: string;
+}
+
+export interface BalanceAccountDepositAddress {
+  family: "evm" | "solana" | (string & {});
+  address: string;
+  /** Chains on which the address accepts USDC. */
+  chains: string[];
+}
+
+/** Response of `balanceAccounts.getDepositAddresses`. */
+export interface BalanceAccountDepositAddresses {
+  /** Empty until the account is active and the addresses are assigned. */
+  data: BalanceAccountDepositAddress[];
+  /** Smallest deposit in USD, as a decimal string. A smaller deposit is not added to the balance. */
+  minimum: string;
+}
+
+export interface BalanceAccountCryptoDeposit {
+  id: string;
+  chain: string;
+  tx_hash: string;
+  log_index: number;
+  token: string;
+  /** USD decimal string, before the top-up fee. */
+  amount: string;
+  from_address: string;
+  /** `credited` means that the top-up is in the balance. Harbor does not list the other values. */
+  status: "credited" | (string & {});
+  /** Harbor only shows a credited deposit, so expect `null` before that. */
+  group_id: string | null;
+  detected_at: string;
+  /** Harbor only shows a credited deposit, so expect `null` before that. */
+  credited_at: string | null;
+}
+
+/** Body of `POST /api/v2/customers/{customer_uuid}/balance_account/simulate_payment`. */
+export interface SimulateBalanceAccountPaymentRequest {
+  /** Amount in USD, more than 0. Sent as a JSON number. */
+  amount: number;
+  /** Default `"DOMESTIC_WIRE"`. */
+  method?: "DOMESTIC_WIRE" | "ACH_PUSH" | undefined;
+  /** Default: the account holder. A transfer in any other name is refused. */
+  sender_name?: string | undefined;
+}
+
+export interface SimulatedBalanceAccountPayment {
+  simulated: boolean;
+  rail_payment_id: string;
+  method: string;
+  classified_as: "topup" | "refused" | (string & {});
+  /** Such as `"usd_account_not_own_name"`. `null` when the payment was not refused. */
+  refused_reason: string | null;
+}
+
 // ─── Pagination ───────────────────────────────────────────────────────────────
 
 /** Top-level `links` of a page-numbered list response. */
