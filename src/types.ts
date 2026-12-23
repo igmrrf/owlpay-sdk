@@ -1498,6 +1498,19 @@ export interface Transfer {
    */
   rfi_link?: string;
   /**
+   * What Harbor needs, for a compliance RFI. `null` for a payment network RFI. Only present while the transfer is in
+   * `request_for_information`.
+   * @remarks Documented in the Harbor guides only.
+   */
+  rfi_description?: string | null;
+  /**
+   * The questions of a compliance RFI. Empty for a payment network RFI: read those with `transfers.getRfi`. Only present
+   * while the transfer is in `request_for_information`.
+   * @remarks Documented in the Harbor guides only. They show no question here, so the fields are assumed to be the same
+   * as in `transfers.getRfi`.
+   */
+  rfi_questions?: RfiQuestion[];
+  /**
    * Deadline for sending the crypto. Use this one, not the quote's deadline: it is 10 minutes earlier.
    * @remarks Documented in the Harbor guides only.
    */
@@ -1516,6 +1529,271 @@ export interface Transfer {
 
 export interface TransferResponse {
   data: Transfer;
+}
+
+// ─── Transfer Action Types ────────────────────────────────────────────────────
+
+/**
+ * Response `data` of `transfers.cancel`: a {@link Transfer} whose payment details can be `null` or missing. It is not
+ * assignable to {@link Transfer}. `transfers.get` can return the same `null` values for a cancelled transfer.
+ */
+export interface CancelledTransfer extends Omit<Transfer, "status" | "source" | "receipt"> {
+  status: "cancelled";
+  source: Omit<Transfer["source"], "authorized_at"> & { authorized_at?: string | null };
+  receipt: Omit<TransferReceipt, "transaction_hash" | "tracking_number"> & {
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    transaction_hash?: string | null;
+    tracking_number?: string | null;
+  };
+}
+
+/** A bank or debit card payment of a transfer. */
+export interface TransferFiatPayment {
+  id: string;
+  type: "fiat";
+  /** Such as `"WIRE"`. */
+  payment_method: PaymentMethod;
+  /** Display name, such as `"Wire Transfer"`. */
+  payment_method_label: string;
+  asset: string;
+  /** Decimal string. */
+  amount: string;
+  /** Harbor only shows a wire. Check the fields before you use them for another payment method. */
+  sender: {
+    name: string;
+    account_number: string;
+    routing_number: string;
+    bank_name: string;
+    bank_address: string;
+  };
+  /** Harbor only shows a wire. Check the fields before you use them for another payment method. */
+  receiver: {
+    name: string;
+    account_number: string;
+  };
+  /**
+   * Details of a debit card charge. `null` for other payments.
+   *
+   * @remarks Sources disagree: the schema of the API reference says string, its description says card details. Harbor
+   * does not document the fields.
+   */
+  card: Record<string, unknown> | string | null;
+  narrative: string;
+  /** Transaction ID from the payment rail. */
+  rail_payment_id: string | null;
+  /** Wires only. */
+  imad: string | null;
+  /** Wires only. Can still be `null` for a wire. */
+  omad: string | null;
+  /** ACH only. */
+  ach_trace_number: string | null;
+  created_at: string;
+}
+
+/** A stablecoin payment of a transfer. */
+export interface TransferCryptoPayment {
+  id: string;
+  type: "crypto";
+  /** Such as `"ON_CHAIN"`. */
+  payment_method: PaymentMethod;
+  /** Display name, such as `"On-chain Transfer"`. */
+  payment_method_label: string;
+  asset: string;
+  /** Decimal string. */
+  amount: string;
+  sender_address: string;
+  tx_hash: string;
+  /**
+   * @remarks Sources disagree: the API reference describes it as `null` for crypto payments, but its crypto schema and
+   * example leave it out.
+   */
+  rail_payment_id?: null;
+  created_at: string;
+}
+
+/** A payment of a transfer. Check `type` first: the other fields depend on it. */
+export type TransferPayment = TransferFiatPayment | TransferCryptoPayment;
+
+/**
+ * Status of a refund. Harbor can add values, so any string is accepted: a comparison does not narrow the type,
+ * TypeScript does not report a misspelled value, and an exhaustive `switch` needs a default case.
+ */
+export type TransferRefundStatus =
+  | "pending"
+  | "in_process"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | (string & {});
+
+/**
+ * A refund of a transfer. Harbor only shows a completed bank refund, so the fields that another refund may not have are
+ * typed as nullable.
+ */
+export interface TransferRefund {
+  id: number;
+  /** A number, not the `uuid` of the transfer. */
+  transfer_id: number;
+  application_id: number;
+  /** Harbor can add values, so do not treat every value other than `"full"` as partial. */
+  refund_type: "full" | "partial" | (string & {});
+  status: TransferRefundStatus;
+  currency: string;
+  /** Decimal string. */
+  amount: string;
+  /** Refunds in crypto only. */
+  chain: string | null;
+  /** Refunds in crypto only. */
+  address: string | null;
+  bank_name: string | null;
+  bank_address: string | null;
+  account_number: string | null;
+  routing_number: string | null;
+  account_holder_name: string | null;
+  narrative: string | null;
+  /** Use it, with `omad`, to trace a wire. */
+  tracking_number: string | null;
+  omad: string | null;
+  reversal_rail_payment_id: string | null;
+  reason: string | null;
+  requested_at: string;
+  processed_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * The EIP-3009 message that the customer's wallet signed. Every value is a string: the numbers are decimal strings, not
+ * `bigint`.
+ */
+export interface GaslessAuthorization {
+  /** The wallet that pays and signs. */
+  from: string;
+  to: string;
+  /** In atomic units of the token. */
+  value: string;
+  validAfter: string;
+  validBefore: string;
+  nonce: string;
+}
+
+interface GaslessSigningInstructionsBase {
+  transfer_uuid: string;
+  /** ISO 8601 deadline for the payment. Harbor refuses broadcasts from 60 seconds before it. */
+  expires_at: string;
+  /** Token contract (EVM) or mint (Solana) of USDC. */
+  asset: string;
+  /** The deposit address. */
+  pay_to: string;
+  /** In atomic units of the token, so `"10000000"` is 10 USDC. */
+  amount: string;
+}
+
+/** What a wallet on an EVM chain must sign. */
+export interface EvmGaslessSigningInstructions extends GaslessSigningInstructionsBase {
+  scheme: "eip3009";
+  /** Such as `"base"`. */
+  chain: string;
+  /** EIP-712 typed data. Most wallet libraries call `primary_type` `primaryType`. */
+  eip3009: {
+    domain: {
+      name: string;
+      version: string;
+      chainId: number;
+      verifyingContract: string;
+    };
+    types: {
+      TransferWithAuthorization: { name: string; type: string }[];
+    };
+    primary_type: string;
+    /** Has no `from`, although `types` lists it: add the address of the customer's wallet before signing. */
+    message: Omit<GaslessAuthorization, "from">;
+  };
+}
+
+/** What a Solana wallet must sign: a legacy transaction with these details, signed only by the customer. */
+export interface SolanaGaslessSigningInstructions extends GaslessSigningInstructionsBase {
+  scheme: "svm_legacy_transaction";
+  chain: "solana";
+  svm: {
+    /** The account that pays the gas. */
+    fee_payer: string;
+    mint: string;
+    pay_to: string;
+    /** Can be an empty string. */
+    memo: string;
+    /** In atomic units of the token. */
+    amount: string;
+    decimals: number;
+    max_compute_units: number;
+  };
+}
+
+/** Response `data` of `transfers.getGaslessSigningInstructions`. Check `scheme` first: it tells the two apart. */
+export type GaslessSigningInstructions = EvmGaslessSigningInstructions | SolanaGaslessSigningInstructions;
+
+/** Body of `POST /api/v2/transfers/{transfer_uuid}/gasless/broadcast` for an EVM chain. */
+export interface EvmBroadcastGaslessRequest {
+  /** Must be the chain of the transfer. */
+  chain: string;
+  authorization: GaslessAuthorization;
+  /** The 65-byte EIP-712 signature, as hex. */
+  signature: string;
+  transaction?: undefined;
+}
+
+/** Body of `POST /api/v2/transfers/{transfer_uuid}/gasless/broadcast` for Solana. */
+export interface SolanaBroadcastGaslessRequest {
+  chain: "solana";
+  /** The partially signed legacy transaction, as base64. */
+  transaction: string;
+  authorization?: undefined;
+  signature?: undefined;
+}
+
+export type BroadcastGaslessRequest = EvmBroadcastGaslessRequest | SolanaBroadcastGaslessRequest;
+
+/** The payment was broadcast (HTTP `200`). */
+export interface GaslessBroadcast {
+  data: {
+    transfer_uuid: string;
+    chain: string;
+    transaction_hash: string;
+  };
+  message?: undefined;
+}
+
+/** The outcome is not known yet (HTTP `202`): the payment may already be on chain. Do not sign again. */
+export interface PendingGaslessBroadcast {
+  data: {
+    transfer_uuid: string;
+    chain: string;
+    /** `null` when it is not known. */
+    transaction_hash: string | null;
+  };
+  message: string;
+}
+
+/** Response of `transfers.broadcastGasless`. Only a broadcast with an unknown outcome has a `message`. */
+export type BroadcastGaslessResponse = GaslessBroadcast | PendingGaslessBroadcast;
+
+/** Minimum and maximum amounts of one on-ramp route. Same fields as {@link WithdrawalSetting}. */
+export type DepositSetting = WithdrawalSetting;
+
+/** Chain names, such as `"ethereum"` or `"base"`. */
+export interface SupportedChains {
+  /** For off-ramp transfers. */
+  withdraw: string[];
+  /** For on-ramp transfers. */
+  deposit: string[];
+}
+
+export interface RtpSupport {
+  routing_number: string;
+  supported: boolean;
 }
 
 // ─── Webhook Types ────────────────────────────────────────────────────────────
