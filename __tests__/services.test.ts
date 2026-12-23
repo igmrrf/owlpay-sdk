@@ -15,10 +15,10 @@ import { FaucetService } from '../src/services/faucet.service.ts';
 // Re-created in beforeEach for each describe block so mock.calls are isolated.
 
 function makeMockClient(environment: 'sandbox' | 'production' = 'sandbox') {
-  const mockGet = mock(() => Promise.resolve({ data: {} }));
-  const mockPost = mock(() => Promise.resolve({ data: {} }));
-  const mockPatch = mock(() => Promise.resolve({ data: {} }));
-  const mockDelete = mock(() => Promise.resolve({ message: 'ok' }));
+  const mockGet = mock((..._args: unknown[]): Promise<unknown> => Promise.resolve({ data: {} }));
+  const mockPost = mock((..._args: unknown[]): Promise<unknown> => Promise.resolve({ data: {} }));
+  const mockPatch = mock((..._args: unknown[]): Promise<unknown> => Promise.resolve({ data: {} }));
+  const mockDelete = mock((..._args: unknown[]): Promise<unknown> => Promise.resolve({ message: 'ok' }));
 
   const client = {
     get: mockGet,
@@ -75,7 +75,7 @@ describe('CustomersService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.create({ type: 'individual' } as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -100,7 +100,7 @@ describe('CustomersService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.get('cust_xyz');
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -409,7 +409,7 @@ describe('BankAccountsService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.get('cust_123', 'acct_456');
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 });
@@ -457,7 +457,7 @@ describe('CardsService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.bind('cust_123', {} as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -500,7 +500,7 @@ describe('CardsService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.get('cust_123', 'card_456');
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 });
@@ -548,7 +548,7 @@ describe('WalletsService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.create({} as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -620,7 +620,7 @@ describe('WalletsService', () => {
       mocks.mockPatch.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.update('wlt_123', { description: 'Updated description' });
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -689,11 +689,12 @@ describe('QuotesService', () => {
       expect(body).toEqual(req);
     });
 
-    test('does not pass extra options (QuotesService.create takes no idempotency key)', async () => {
+    test('passes the idempotency key only when provided', async () => {
       await service.create({} as never);
+      await service.create({} as never, 'quote-key');
 
-      // create(req) → client.post(url, req) with no 3rd arg
-      expect(mocks.mockPost.mock.calls[0]?.length).toBe(2);
+      expect(mocks.mockPost.mock.calls[0]?.[2]).toEqual({});
+      expect(mocks.mockPost.mock.calls[1]?.[2]).toEqual({ idempotencyKey: 'quote-key' });
     });
 
     test('returns the value resolved by the client', async () => {
@@ -701,7 +702,7 @@ describe('QuotesService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.create({} as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -807,7 +808,7 @@ describe('TransfersService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.create(baseReq);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
 
     test('successfully handles full sample data', async () => {
@@ -905,7 +906,7 @@ describe('TransfersService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.getWithdrawalSettings();
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -1001,7 +1002,7 @@ describe('WebhooksService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.list();
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -1035,7 +1036,7 @@ describe('WebhooksService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.create({} as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -1060,7 +1061,7 @@ describe('WebhooksService', () => {
       mocks.mockGet.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.get('sub_123');
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
   });
 
@@ -1133,7 +1134,7 @@ describe('FaucetService', () => {
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
 
       const result = await service.claimUsdc({ wallet_uuid: 'wlt_abc', amount: 500 } as never);
-      expect(result).toEqual(fakeResponse);
+      expect<unknown>(result).toEqual(fakeResponse);
     });
 
     test('does not call get, patch, or delete', async () => {
@@ -1143,5 +1144,42 @@ describe('FaucetService', () => {
       expect(mocks.mockPatch.mock.calls.length).toBe(0);
       expect(mocks.mockDelete.mock.calls.length).toBe(0);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Idempotency keys on the other mutating methods
+// ---------------------------------------------------------------------------
+
+describe('optional idempotency key', () => {
+  test('wallets.update passes it to PATCH', async () => {
+    const { client, mockPatch } = makeMockClient();
+    const service = new WalletsService(client);
+    await service.update('w1', { description: 'x' });
+    await service.update('w1', { description: 'x' }, 'wallet-key');
+    expect(mockPatch.mock.calls).toEqual([
+      ['/api/v1/wallets/w1', { description: 'x' }, {}],
+      ['/api/v1/wallets/w1', { description: 'x' }, { idempotencyKey: 'wallet-key' }],
+    ]);
+  });
+
+  test('faucet.claimUsdc passes it to POST', async () => {
+    const { client, mockPost } = makeMockClient();
+    const req = { chain: 'ethereum', address: '0x0', amount: '10' };
+    await new FaucetService(client).claimUsdc(req, 'faucet-key');
+    expect(mockPost.mock.calls).toEqual([
+      ['/api/v1/applications/faucet/usdc', req, { idempotencyKey: 'faucet-key' }],
+    ]);
+  });
+
+  test('transfers.simulatePaid and simulateCompleted pass it without a body', async () => {
+    const { client, mockPost } = makeMockClient();
+    const service = new TransfersService(client);
+    await service.simulatePaid('t1', 'paid-key');
+    await service.simulateCompleted('t1', 'completed-key');
+    expect(mockPost.mock.calls).toEqual([
+      ['/api/v1/transfers/t1/simulate-paid', undefined, { idempotencyKey: 'paid-key' }],
+      ['/api/v1/transfers/t1/simulate-completed', undefined, { idempotencyKey: 'completed-key' }],
+    ]);
   });
 });

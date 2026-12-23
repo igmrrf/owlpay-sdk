@@ -1,5 +1,13 @@
 export * from './types.ts';
+export {
+  OwlPayError,
+  OwlPayAPIError,
+  OwlPayRateLimitError,
+  OwlPayTimeoutError,
+  OwlPayNetworkError,
+} from './errors.ts';
 export { OwlPayClient } from './client.ts';
+export type { OwlPayClientOptions } from './client.ts';
 export { paginate, collectAll, toQueryParams } from './pagination.ts';
 export type { QueryValue } from './pagination.ts';
 export { verifyWebhookSignature } from './verify-webhook.ts';
@@ -13,6 +21,7 @@ export { WebhooksService } from './services/webhooks.service.ts';
 export { FaucetService } from './services/faucet.service.ts';
 
 import { OwlPayClient } from './client.ts';
+import type { OwlPayClientOptions } from './client.ts';
 import { CustomersService } from './services/customers.service.ts';
 import { BankAccountsService } from './services/bank-accounts.service.ts';
 import { CardsService } from './services/cards.service.ts';
@@ -37,14 +46,18 @@ export interface OwlPaySDK {
  * Create a fully configured OwlPay SDK instance.
  * @param apiKey - Your OwlPay API key. Store in an environment variable; never hard-code.
  * @param environment - `'sandbox'` (default) or `'production'`
+ * @param options - Timeout and retry settings
  * @example
  * const sdk = createOwlPaySDK(process.env.OWLPAY_API_KEY!, 'production');
+ * @example
+ * const sdk = createOwlPaySDK(process.env.OWLPAY_API_KEY!, 'production', { timeoutMs: 10_000, maxRetries: 1 });
  */
 export function createOwlPaySDK(
   apiKey: string,
   environment: 'sandbox' | 'production' = 'sandbox',
+  options?: OwlPayClientOptions,
 ): OwlPaySDK {
-  const client = new OwlPayClient(apiKey, environment);
+  const client = new OwlPayClient(apiKey, environment, options);
   return {
     customers: new CustomersService(client),
     bankAccounts: new BankAccountsService(client),

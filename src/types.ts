@@ -4,7 +4,7 @@
  * Customer onboarding status.
  *
  * @remarks
- * `request_for_information` is listed by the API reference but not by the status-definitions guide,
+ * Sources disagree: `request_for_information` is listed by the API reference but not by the status-definitions guide,
  * which says an open RFI changes `state` (to `update_required`), not `status`. It is kept for
  * compatibility and may never be returned.
  */
@@ -43,8 +43,8 @@ export interface CustomerAddress {
   /**
    * ISO 3166-1 alpha-2 country code.
    *
-   * @remarks The API reference also describes this as alpha-3 in one place; its property
-   * description and example use alpha-2.
+   * @remarks Sources disagree: the API reference also describes this as alpha-3 in one place; its
+   * property description and example use alpha-2.
    */
   country: string;
   postal_code: string;
@@ -83,7 +83,7 @@ export interface CreateIndividualCustomerRequest extends CreateCustomerRequestBa
    * Date of birth, `YYYY-MM-DD`.
    *
    * @remarks
-   * Sources conflict: the Harbor guide lists `birth_date` as required for every individual, while the
+   * Sources disagree: the Harbor guide lists `birth_date` as required for every individual, while the
    * API reference marks it as a KYC-delegated field. It is optional here; send it for individuals unless
    * you know your application does not need it.
    */
@@ -117,7 +117,7 @@ export interface Customer {
   object?: "customer";
   status: CustomerStatus;
   /**
-   * @remarks Documented in the Harbor guides and examples but not in the API reference schema.
+   * @remarks Documented in the Harbor guides only.
    */
   state?: CustomerState;
   type: CustomerType;
@@ -143,7 +143,7 @@ export interface Customer {
    * Hosted identity-verification link.
    *
    * @remarks
-   * Named `kyc_link` in the API reference (`null` for business, verified and KYC-delegated customers),
+   * Sources disagree: named `kyc_link` in the API reference (`null` for business, verified and KYC-delegated customers),
    * but the Harbor guide examples return `verification_link` instead. Read both until the live API is
    * confirmed: `customer.verification_link ?? customer.kyc_link`.
    */
@@ -151,7 +151,7 @@ export interface Customer {
   /**
    * Hosted KYC/KYB verification link. Omitted when the application is KYC-delegated.
    *
-   * @remarks See {@link Customer.kyc_link}: the sources disagree on which name the API returns.
+   * @remarks Sources disagree: see {@link Customer.kyc_link} for which name the API returns.
    */
   verification_link?: string | null;
   /** Link for answering an open request for information (RFI); `null` when none is open. */
@@ -657,15 +657,6 @@ export interface WithdrawalSetting {
 export interface CommissionConfig {
   percentage: number;
   amount: number;
-}
-
-// ─── API Error ────────────────────────────────────────────────────────────────
-
-export interface OwlPayError {
-  message: string;
-  code?: string;
-  status: number;
-  body?: unknown;
 }
 
 // ─── Pagination ───────────────────────────────────────────────────────────────
