@@ -62,7 +62,7 @@ const production = createOwlPaySDK('key', 'production');
 
 | Property | Description |
 |----------|-------------|
-| `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
+| `sdk.customers` | Create, retrieve, list and delete customers; agreement links; read and answer RFIs |
 | `sdk.documents` | Upload, list and delete a customer's supporting documents |
 | `sdk.businessOnboarding` | Verify business customers (KYB) |
 | `sdk.individualOnboarding` | Verify individual customers in levels (graded KYC) |
@@ -70,7 +70,7 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.cards` | Bind and manage debit cards |
 | `sdk.wallets` | Create, list and update crypto wallets |
 | `sdk.quotes` | Get transfer quotes |
-| `sdk.transfers` | Initiate and track transfers |
+| `sdk.transfers` | Initiate and track transfers; read and answer RFIs |
 | `sdk.webhooks` | Manage webhook subscriptions |
 | `sdk.faucet` | Claim test USDC or USDT (sandbox only) |
 | `sdk.lookups` | List accepted countries, subdivisions, industries, occupations, job titles and identity documents |
@@ -205,6 +205,40 @@ if (onboarding.status === 'action_required') {
 - **Corrections replace data.** Each section you pass to `businessOnboarding.update` replaces the stored one completely. OwlPay's reference says the others do not change, but its guide says the whole request is replaced, so send all three sections. `individualOnboarding.resubmit` replaces the whole submission, so send every field again.
 - Files are base64 strings of at most 10 MB decoded. OwlPay's guides ask for at least 100 KB, and at most 8 MB for identity documents. Raise `timeoutMs` for large files.
 - The SDK never puts request data, such as an SSN or a file, in its error messages. An `OwlPayAPIError` has the message and `body` that OwlPay sent.
+
+## Requests for information (RFI)
+
+Harbor can ask for more information about a customer or a transfer. Follow the `customer.rfi.raised` and `transfer.status.request_for_information` webhooks. Then send the person to the hosted page (`rfi_link`), which works for every RFI, or show the questions in your own app:
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const { data: rfi } = await sdk.customers.getRfi(customer.uuid); // throws code 2001 when no RFI is open
+if (rfi.status === 'pending') {
+  for (const { key, label, type, required, options, limit } of rfi.questions) {
+    const maxFiles = Array.isArray(limit) ? undefined : limit.count?.max; // [] when there are no limits
+    console.log(key, label, type, required, options, maxFiles);
+  }
+
+  // Use each question's `key`. An RFI can be answered only once, so send everything in one call
+  await sdk.customers.answerRfi(customer.uuid, {
+    answers: { '1': 'Personal savings', '3': 'SALARY' }, // an array for multi_select questions
+    files: { '2': [{ file: await readFile('statement.pdf'), fileName: 'statement.pdf' }] },
+  });
+}
+
+// A transfer works the same way. Its payment network RFIs (type 'cpn') take one file per question, not an array
+const { data: transferRfi } = await sdk.transfers.getRfi(transfer.uuid);
+console.log(transferRfi.type, transferRfi.expire_date);
+await sdk.transfers.answerRfi(transfer.uuid, {
+  answers: { SOURCE_OF_FUNDS: 'Business revenue' },
+  files: { PROOF_OF_FUNDS: { file: await readFile('proof.pdf'), fileName: 'proof.pdf' } },
+});
+```
+
+- When `status` is `requires_manual_review`, only the hosted page works. Answering with the API throws a `409`.
+- A `File` needs no `fileName`. For other inputs the SDK throws before sending when the name is missing.
+- Each file can be up to 20 MB (PDF, JPG, PNG, DOC or DOCX), and the question's `limit` can be stricter. The SDK does not check this. A rejected answer throws an `OwlPayAPIError` with status `422`; look for the reasons in `errors` and in `details` of the error `body`.
 
 ## Wallets
 

@@ -335,6 +335,118 @@ export interface ListDocumentsParams {
   page?: number | undefined;
 }
 
+// ─── RFI Types ────────────────────────────────────────────────────────────────
+
+/** One choice of a `select` or `multi_select` question. Answer with the `value`, not the `label`. */
+export interface RfiQuestionOption {
+  label: string;
+  value: string;
+}
+
+/** Limits of the answer to one question. Which ones are present depends on the question `type`. */
+export interface RfiQuestionLimit {
+  /** `short_answer` questions of a customer: the shortest and longest answer. */
+  length?: { min: number; max: number };
+  /** `file` questions: how many files. */
+  count?: { min: number; max: number };
+  /** `file` questions: the size of each file in KB. Harbor documents `min` for customers only. */
+  size?: { min?: number; max: number };
+  /** `file` questions: the accepted file types, such as `pdf`. */
+  acceptType?: string[];
+}
+
+export interface RfiQuestion {
+  /** Use it as the key in `answers` or `files`. */
+  key: string;
+  label: string;
+  /** `number`, `boolean` and `group` are documented for transfers only. */
+  type:
+    | "short_answer"
+    | "select"
+    | "multi_select"
+    | "file"
+    | "number"
+    | "boolean"
+    | "group"
+    | (string & {});
+  required: boolean;
+  /** Set for `select` and `multi_select` questions. `null` or absent otherwise. */
+  options?: RfiQuestionOption[] | null;
+  /**
+   * An empty array when there are no limits, so check `Array.isArray(limit)` before you read them.
+   *
+   * @remarks Sources disagree: always an object in the schema of the API reference, `[]` in its examples when there are
+   * no limits, and `{}` in the Harbor guides.
+   */
+  limit: RfiQuestionLimit | never[];
+}
+
+/** A file in the submitted answers of an {@link Rfi}. */
+export interface RfiAnswerFile {
+  original_name: string;
+  /** In bytes. */
+  size: number;
+  mime: string;
+}
+
+/** A request for information (RFI) that Harbor raised on a customer or on a transfer. */
+export interface Rfi {
+  /** `cpn`: from the payment network, transfers only. `general`: from compliance. Always `general` for a customer. */
+  type: "general" | "cpn" | (string & {});
+  /**
+   * - `pending`: waiting for the answers.
+   * - `answered`: already submitted. An RFI can be answered only once.
+   * - `requires_manual_review`: cannot be answered with the API. Use the hosted page, the `rfi_link` of the customer or
+   *   transfer.
+   */
+  status: "pending" | "answered" | "requires_manual_review" | (string & {});
+  /** Escalation level of a `cpn` RFI, 1 to 3. `null` for a customer. */
+  level: number | null;
+  /** ISO 8601 deadline of a `cpn` RFI: Harbor rejects the transfer after it. `null` for a `general` RFI. */
+  expire_date: string | null;
+  description: string | null;
+  /** Empty when a customer RFI is in `requires_manual_review`. */
+  questions: RfiQuestion[];
+  /**
+   * The submitted answers by question `key`. `null` until answered. Harbor shows only text answers and, for customers,
+   * lists of files.
+   */
+  answers: Record<string, string | string[] | RfiAnswerFile[]> | null;
+}
+
+export interface RfiResponse {
+  data: Rfi;
+}
+
+/**
+ * A file that answers a question. Pass `{ file, fileName }` for a `Blob`, a `Uint8Array` (`Buffer`) or an `ArrayBuffer`:
+ * without a name the call throws before anything is sent. A `File` has its own name.
+ */
+export type RfiFile = FileInput | { file: FileInput; fileName?: string | undefined };
+
+/** Answers by question `key`: one string, or an array with each value of a `multi_select` question. */
+export type RfiAnswers = Record<string, string | string[]>;
+
+/**
+ * Files by question `key`. Each file can be up to 20 MB: PDF, JPG, PNG, DOC or DOCX. The `limit` of the question can be
+ * stricter, and a customer's file that is not a PDF must be at least 100 KB. The SDK does not check this.
+ *
+ * - One file: the only form that a payment network (`cpn`) question accepts.
+ * - An array: for `general` questions, which can take several files.
+ *
+ * @remarks Sources disagree: only the Harbor guides say that a `general` RFI of a transfer also accepts one file without
+ * an array. An array works in both.
+ */
+export type RfiFiles = Record<string, RfiFile | RfiFile[]>;
+
+/**
+ * Input of `customers.answerRfi` and `transfers.answerRfi`. Answer every required question in one call. `answers` can be
+ * left out when every question is a `file` question.
+ */
+export type AnswerRfiRequest =
+  | { answers: RfiAnswers; files?: RfiFiles | undefined }
+  | { answers?: RfiAnswers | undefined; files: RfiFiles };
+
 // ─── Onboarding Types ─────────────────────────────────────────────────────────
 
 /**
