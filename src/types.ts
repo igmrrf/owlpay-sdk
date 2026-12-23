@@ -335,6 +335,500 @@ export interface ListDocumentsParams {
   page?: number | undefined;
 }
 
+// ─── Onboarding Types ─────────────────────────────────────────────────────────
+
+/**
+ * Status of an onboarding. Open union: Harbor can add values.
+ *
+ * `action_required` covers everything to fix and resend, including a correctable rejection. `declined` is final.
+ */
+export type OnboardingStatus =
+  | "processing"
+  | "action_required"
+  | "submitted"
+  | "verified"
+  | "declined"
+  | "failed"
+  | (string & {});
+
+/** Open union. Which types a country accepts, and which sides each one needs, depends on the country. */
+export type IdentityDocumentType =
+  | "NATIONAL_ID"
+  | "PASSPORT"
+  | "DRIVER_LICENCE"
+  | "RESIDENCE_PERMIT"
+  | (string & {});
+
+/** Address in a business onboarding request. */
+export interface OnboardingAddress {
+  street: string;
+  city: string;
+  /** State or province. */
+  state?: string | null | undefined;
+  /** ISO 3166-1 alpha-2 code. */
+  country: string;
+  postal_code: string;
+}
+
+/** Phone number in a business onboarding request. */
+export interface OnboardingPhone {
+  /** ISO 3166-1 alpha-2 code of the phone number. */
+  country: string;
+  /** Digits only. */
+  number: string;
+}
+
+/** The company profile of a business onboarding. */
+export interface BusinessOnboardingCompany {
+  /**
+   * Legal company name. Also changes the customer.
+   *
+   * @remarks Sources disagree: the API reference accepts it in `update` only; the Harbor guide also sends it in `start`.
+   */
+  name?: string | undefined;
+  /**
+   * Contact email of the company. Also changes the customer.
+   *
+   * @remarks Sources disagree: the API reference accepts it in `update` only; the Harbor guide also sends it in `start`.
+   */
+  email?: string | undefined;
+  /** Trading name (doing business as). */
+  business_name: string;
+  registration_number: string;
+  /** Country of incorporation, ISO 3166-1 alpha-2. */
+  country: string;
+  /** `YYYY-MM-DD`. */
+  incorporation_date: string;
+  type:
+    | "soleProprietorship"
+    | "partnerships"
+    | "limitedLiabilityCompany"
+    | "corporation"
+    | "corporationPublic"
+    | "cooperative"
+    | "nonProfitOrganization"
+    | "stateOwnedCompany"
+    | "trust"
+    | "other"
+    | (string & {});
+  /** What the company does. Max 1000 characters. */
+  description: string;
+  /** A `value` from Harbor's industries lookup for the country of incorporation, e.g. `software_publishers`. */
+  industry: string;
+  /** Registered address. It has no `country`. */
+  register_address: Omit<OnboardingAddress, "country">;
+  /** Operating address. */
+  business_address: OnboardingAddress;
+  /** ISO 3166-1 alpha-2 code. Default: the one of the customer. */
+  phone_country_code?: string | null | undefined;
+  /** Default: the one of the customer. Required when the customer has no phone number. */
+  phone_number?: string | null | undefined;
+  /** Business contact phone. Default: the company phone. */
+  business_phone?: OnboardingPhone | null | undefined;
+  /** Company website. */
+  url: string;
+  has_bearer_shares: boolean;
+  /** Why the company registers with Harbor. */
+  purpose_of_registration: "onlyReceiving" | "receiptAndPayment" | (string & {});
+  /** Per month. Integer, 0 or more. */
+  estimated_number_of_transactions: number;
+  /** USD per month. Integer, 0 or more. Sent as a JSON number. */
+  estimated_amount_of_transactions: number;
+  /** ISO 3166-1 alpha-2 codes. */
+  country_of_operation?: string[] | undefined;
+  /** Whether the company has a relationship with other virtual asset service providers (VASPs). */
+  has_vasp_relationship: boolean;
+  /** Required when `has_vasp_relationship` is `true`. Max 1000 characters. */
+  vasp_relationship_description?: string | null | undefined;
+  source_of_funds:
+    | "BUSINESS_INCOME"
+    | "CAPITAL_INJECTION"
+    | "BANK_LOAN_OR_OTHER_BORROWINGS"
+    | "INVESTMENT_INCOME"
+    | "GOVERNMENT_GRANT"
+    | "OTHER"
+    | (string & {});
+  /** Required when `source_of_funds` is `OTHER`. Max 255 characters. */
+  source_of_funds_other?: string | null | undefined;
+  /** Whether the company transfers funds on behalf of its clients. */
+  transfers_funds_for_clients: boolean;
+  /** Explains the compliance screening program of the company. Max 1000 characters. */
+  compliance_screening_explanation?: string | null | undefined;
+  /** Tax or registration number, such as a VAT number or EIN. */
+  tax_id: string;
+}
+
+/** One side of an identity document of an associated person. */
+export interface AssociatedPersonIdentityFile {
+  file_type: IdentityDocumentType;
+  part: "FRONT" | "BACK" | (string & {});
+  /** Country that issued the document, ISO 3166-1 alpha-2. */
+  country: string;
+  /**
+   * Base64, ≤10 MB decoded.
+   *
+   * @remarks Sources disagree: the Harbor guide asks for a JPG or PNG between 100 KB and 8 MB; the API reference allows
+   * 10 MB.
+   */
+  file: string;
+}
+
+interface AssociatedPersonBase {
+  first_name: string;
+  last_name: string;
+  id_type: IdentityDocumentType;
+  id_number: string;
+  /** Date of birth, `YYYY-MM-DD`. */
+  birthday: string;
+  gender: "M" | "F" | (string & {});
+  /** ISO 3166-1 alpha-2 code. */
+  nationality: string;
+  /**
+   * Position in the company. Required for a `representative` and a `controller`.
+   *
+   * @remarks Sources disagree: the Harbor guides ask for a value from the job titles lookup, such as `director`; the
+   * API reference describes free text, such as `CEO`.
+   */
+  position?: string | null | undefined;
+  /** Required for an `applicant` and an `equity_holder`. */
+  email?: string | null | undefined;
+  residential_address: OnboardingAddress;
+  /** Required for a `representative` and an `equity_holder`. */
+  permanent_address?: OnboardingAddress | null | undefined;
+  /** Required for a `representative` and an `equity_holder`. */
+  phone?: OnboardingPhone | null | undefined;
+  /** Percentage of the company held, 0 to 100. Required for an `equity_holder`. */
+  equity?: number | null | undefined;
+  /** Whether the holder controls the company. Required for an `equity_holder`. */
+  has_control?: boolean | null | undefined;
+  /** Whether the holder is an authorized signer. Required for an `equity_holder`. */
+  is_signer?: boolean | null | undefined;
+  /** When the person became a holder, `YYYY-MM-DD`. Required for an `equity_holder`. */
+  relationship_established_at?: string | null | undefined;
+  /** ISO 3166-1 alpha-2 code. Required for an `equity_holder`. */
+  tax_jurisdiction_country?: string | null | undefined;
+  /**
+   * US Social Security Number: 9 digits, no hyphens. Required for an `equity_holder` with nationality `US`, ignored
+   * for the other types.
+   */
+  ssn?: string | null | undefined;
+  /** At least one. */
+  identity_files: AssociatedPersonIdentityFile[];
+}
+
+/** The legal representative of the company. */
+export interface RepresentativePerson extends AssociatedPersonBase {
+  type: "representative";
+  position: string;
+  permanent_address: OnboardingAddress;
+  phone: OnboardingPhone;
+}
+
+/** The person who applies for the account. */
+export interface ApplicantPerson extends AssociatedPersonBase {
+  type: "applicant";
+  email: string;
+}
+
+/** Someone who owns more than 20% of the company or, when nobody does, the person who controls it. */
+export interface EquityHolderPerson extends AssociatedPersonBase {
+  type: "equity_holder";
+  email: string;
+  permanent_address: OnboardingAddress;
+  phone: OnboardingPhone;
+  equity: number;
+  has_control: boolean;
+  is_signer: boolean;
+  relationship_established_at: string;
+  tax_jurisdiction_country: string;
+}
+
+/** A senior manager. */
+export interface ControllerPerson extends AssociatedPersonBase {
+  type: "controller";
+  position: string;
+}
+
+/** A person linked to the company. Discriminated on `type`, which decides the required fields. */
+export type AssociatedPerson =
+  | RepresentativePerson
+  | ApplicantPerson
+  | EquityHolderPerson
+  | ControllerPerson;
+
+/** Company documents of one type. */
+export interface CompanyFile {
+  /** Each type can appear once. */
+  file_type:
+    | "corporate_registration_documents"
+    | "documents_of_corporate_governance_and_amendment"
+    | "certificate_of_incumbency"
+    | "organization_chart"
+    | "proof_of_residential_address_of_the_ubo"
+    | "proof_of_business_operating_address"
+    | "initial_capital"
+    | "income_source"
+    | "business_license"
+    | "executive_documents"
+    | "financial_documents"
+    | "compliance_documents"
+    | "other_documentation"
+    | (string & {});
+  /** Each file: base64, ≤10 MB decoded. The Harbor guide also asks for at least 100 KB, as JPG, PNG or PDF. */
+  files: string[];
+}
+
+/** Body of `businessOnboarding.start`. */
+export interface StartBusinessOnboardingRequest {
+  company: BusinessOnboardingCompany;
+  /**
+   * Exactly one `representative`, plus the other types that apply. The Harbor guide also asks for at least one
+   * `applicant`.
+   */
+  associated_persons: AssociatedPerson[];
+  /**
+   * At least one. The Harbor guide requires six types: `corporate_registration_documents`,
+   * `documents_of_corporate_governance_and_amendment`, `certificate_of_incumbency`, `organization_chart`,
+   * `proof_of_residential_address_of_the_ubo` and `proof_of_business_operating_address`.
+   */
+  company_files: CompanyFile[];
+}
+
+/**
+ * Body of `businessOnboarding.update`: at least one section. Each section you send replaces the stored one completely, so
+ * send it in full. Send all three sections to be safe, see the remark.
+ *
+ * @remarks Sources disagree: the API reference marks no field inside a section as required and keeps the sections you
+ * leave out; the Harbor guide says that the update replaces the whole request, so every required field must be sent again.
+ */
+export type UpdateBusinessOnboardingRequest = Partial<StartBusinessOnboardingRequest> &
+  (
+    | Pick<StartBusinessOnboardingRequest, "company">
+    | Pick<StartBusinessOnboardingRequest, "associated_persons">
+    | Pick<StartBusinessOnboardingRequest, "company_files">
+  );
+
+/** Something Harbor still needs for a business onboarding. */
+export interface BusinessOnboardingRequirement {
+  /** Code of the missing or failed requirement, e.g. `109` for proof of the operating address. */
+  resultCode: number;
+  description: string;
+}
+
+/** A business onboarding. */
+export interface BusinessOnboarding {
+  /** Starts with `onb_`. */
+  id: string;
+  customer_id: string;
+  /** Follows from the customer type. */
+  applicant: "company" | "individual" | (string & {});
+  status: OnboardingStatus;
+  /** Returned by `get` only, while `status` is `action_required`. */
+  pending_requirements?: BusinessOnboardingRequirement[];
+  /** `null` until the onboarding is submitted for verification. */
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BusinessOnboardingResponse {
+  data: BusinessOnboarding;
+}
+
+/** Why an individual uses Harbor. Open union: Harbor can add values. */
+export type PurposeOfUse =
+  | "investmentTrading"
+  | "savingsHolding"
+  | "payments"
+  | "salaryFunds"
+  | "businessPayments"
+  | "remittancesSupport"
+  | "other"
+  | (string & {});
+
+/** Identity document of an individual. */
+export interface IndividualIdentityDocument {
+  /**
+   * @remarks Sources disagree: the API reference lists `RESIDENCE_PERMIT`; the Harbor guides do not accept it for
+   * individuals.
+   */
+  type: IdentityDocumentType;
+  /** Country that issued the document, ISO 3166-1 alpha-2. */
+  country: string;
+  /**
+   * Front image: base64, ≤10 MB decoded.
+   *
+   * @remarks Sources disagree: the Harbor guides ask for a JPG or PNG between 100 KB and 8 MB; the API reference gives no
+   * limit for individuals.
+   */
+  front: string;
+  /** Back image, with the same limits as `front`. Required for document types that have a back. */
+  back?: string | null | undefined;
+}
+
+interface IndividualPhone {
+  /**
+   * ISO 3166-1 alpha-2 code of the phone number.
+   *
+   * @remarks Sources disagree: when the customer has no phone number, the API reference requires one for US residents at
+   * every level; the Harbor guide requires one for everybody at level 2 and refuses it at level 1.
+   */
+  phone_country_code?: string | null | undefined;
+  /** See `phone_country_code` for when it is required. */
+  phone_number?: string | null | undefined;
+}
+
+/** Level 2 information that level 1 does not collect, except the address and the tax number. */
+interface IndividualLevel2Details extends IndividualPhone {
+  /** A value from Harbor's occupations lookup, e.g. `legislators_and_senior_officials`. */
+  occupation: string;
+  purpose_of_use: PurposeOfUse[];
+  /** Required when `purpose_of_use` includes `other`. Max 255 characters. */
+  purpose_of_use_other?: string | null | undefined;
+  identity_document: IndividualIdentityDocument;
+}
+
+/** Address lines of an individual, without the country and state. */
+export interface IndividualStreetAddress {
+  street: string;
+  /**
+   * Additional address line, such as `Apt 5`.
+   *
+   * @remarks Sources disagree: the Harbor guide requires it and refuses an empty string; the API reference only describes
+   * it as an additional line for level 2.
+   */
+  sub_street: string;
+  city: string;
+  postal_code: string;
+}
+
+/** US residents send `ssn`, everybody else sends `tax_id`. Harbor refuses the other one. */
+export type IndividualTaxNumber =
+  | {
+      /** US Social Security Number: 9 digits, no hyphens. */
+      ssn: string;
+      tax_id?: null | undefined;
+    }
+  | {
+      /** Tax number in the country of residence. */
+      tax_id: string;
+      ssn?: null | undefined;
+    };
+
+/** Level 1, for US residents only. Harbor refuses the level 2 fields here. */
+export interface IndividualLevel1Request extends IndividualPhone {
+  kyc_level: 1;
+  /** ISO 3166-1 alpha-2 code. */
+  nationality: string;
+  residence: {
+    /** `US`: level 1 does not exist in other countries. */
+    country: string;
+    /** Two-letter code of a US state that Harbor serves, e.g. `WA`. */
+    state: string;
+  };
+}
+
+/** Level 2, the full verification. */
+export type IndividualLevel2Request = IndividualLevel2Details &
+  IndividualTaxNumber & {
+    kyc_level: 2;
+    /** ISO 3166-1 alpha-2 code. */
+    nationality: string;
+    residence: IndividualStreetAddress & {
+      /** ISO 3166-1 alpha-2 code. */
+      country: string;
+      /** Required in the US, as a two-letter code of a state that Harbor serves. Leave it out elsewhere. */
+      state?: string | null | undefined;
+    };
+  };
+
+/**
+ * Body of `individualOnboarding.start` and `individualOnboarding.resubmit`. Discriminated on `kyc_level`. Level 3 is only
+ * reached with `individualOnboarding.upgrade`.
+ */
+export type IndividualOnboardingRequest = IndividualLevel1Request | IndividualLevel2Request;
+
+/**
+ * Upgrade from level 1 to level 2: only what level 1 did not collect. Harbor refuses `kyc_level`, `residence.country` and
+ * `residence.state` here. `ssn` is required because every level 1 customer lives in the US.
+ */
+export interface UpgradeToLevel2Request extends IndividualLevel2Details {
+  residence: IndividualStreetAddress;
+  /** US Social Security Number: 9 digits, no hyphens. */
+  ssn: string;
+  /** Only for the upgrade to level 3. Harbor refuses it here. */
+  reason?: undefined;
+}
+
+/** Upgrade from level 2 to level 3. Harbor refuses the level 2 information here. */
+export interface UpgradeToLevel3Request
+  extends Partial<Record<Exclude<keyof UpgradeToLevel2Request, "reason">, undefined>> {
+  /** Why the customer needs higher limits. Max 500 characters. */
+  reason: string;
+}
+
+/**
+ * Body of `individualOnboarding.upgrade`. The current level of the customer decides which one Harbor expects.
+ *
+ * @remarks Documented in the Harbor guides only.
+ */
+export type UpgradeIndividualOnboardingRequest = UpgradeToLevel2Request | UpgradeToLevel3Request;
+
+/** Something Harbor still needs for an individual onboarding. */
+export interface IndividualOnboardingRequirement {
+  /**
+   * Where the problem was found, e.g. `provider_error`.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  source?: string;
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
+  description?: string;
+}
+
+/** Where the verification of an individual stands. */
+export interface IndividualOnboarding {
+  /**
+   * `requested` means that an upgrade to level 3 waits for review.
+   *
+   * @remarks Sources disagree: only the Harbor guide lists `requested`; the API reference shows `verified` for the same
+   * response.
+   */
+  status: OnboardingStatus | "requested";
+  /**
+   * The approved level, 1 to 3, not the one applied for. `null` until a level is approved.
+   *
+   * @remarks Sources disagree: a string on the start and resubmit pages of the API reference, a number on the get page and
+   * in the Harbor guides.
+   */
+  kyc_level: number | null;
+  /**
+   * The level `upgrade` accepts now. `null` during a review.
+   *
+   * @remarks Sources disagree: a string on the start, resubmit and upgrade pages of the API reference, a number on the get
+   * page and in the Harbor guides.
+   */
+  next_level: number | null;
+  /** Whether Harbor refuses transfers for this customer now. */
+  transfers_blocked: boolean;
+  /** Page where the customer answers a request for information. `null` when there is none. */
+  rfi_link: string | null;
+  /** Only filled while `status` is `action_required`. It can be empty then too: the document itself was rejected. */
+  pending_requirements: IndividualOnboardingRequirement[];
+  /**
+   * When the upgrade to level 3 was requested.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  requested_at?: string;
+}
+
+export interface IndividualOnboardingResponse {
+  data: IndividualOnboarding;
+}
+
 // ─── Bank Account Types ───────────────────────────────────────────────────────
 
 export interface BankWidgetRequest {

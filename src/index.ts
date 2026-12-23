@@ -23,6 +23,8 @@ export {
 export type { VerifyWebhookOptions } from './verify-webhook.ts';
 export { CustomersService } from './services/customers.service.ts';
 export { DocumentsService } from './services/documents.service.ts';
+export { BusinessOnboardingService } from './services/business-onboarding.service.ts';
+export { IndividualOnboardingService } from './services/individual-onboarding.service.ts';
 export { BankAccountsService } from './services/bank-accounts.service.ts';
 export { CardsService } from './services/cards.service.ts';
 export { WalletsService } from './services/wallets.service.ts';
@@ -42,6 +44,8 @@ import { OwlPayClient } from './client.ts';
 import type { OwlPayClientOptions } from './client.ts';
 import { CustomersService } from './services/customers.service.ts';
 import { DocumentsService } from './services/documents.service.ts';
+import { BusinessOnboardingService } from './services/business-onboarding.service.ts';
+import { IndividualOnboardingService } from './services/individual-onboarding.service.ts';
 import { BankAccountsService } from './services/bank-accounts.service.ts';
 import { CardsService } from './services/cards.service.ts';
 import { WalletsService } from './services/wallets.service.ts';
@@ -58,6 +62,8 @@ import { BalanceAccountsService } from './services/balance-accounts.service.ts';
 export interface OwlPaySDK {
   customers: CustomersService;
   documents: DocumentsService;
+  businessOnboarding: BusinessOnboardingService;
+  individualOnboarding: IndividualOnboardingService;
   bankAccounts: BankAccountsService;
   cards: CardsService;
   wallets: WalletsService;
@@ -91,6 +97,8 @@ export function createOwlPaySDK(
   return {
     customers: new CustomersService(client),
     documents: new DocumentsService(client),
+    businessOnboarding: new BusinessOnboardingService(client),
+    individualOnboarding: new IndividualOnboardingService(client),
     bankAccounts: new BankAccountsService(client),
     cards: new CardsService(client),
     wallets: new WalletsService(client),

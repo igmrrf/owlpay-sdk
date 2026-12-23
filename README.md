@@ -64,6 +64,8 @@ const production = createOwlPaySDK('key', 'production');
 |----------|-------------|
 | `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
 | `sdk.documents` | Upload, list and delete a customer's supporting documents |
+| `sdk.businessOnboarding` | Verify business customers (KYB) |
+| `sdk.individualOnboarding` | Verify individual customers in levels (graded KYC) |
 | `sdk.bankAccounts` | Link bank accounts via widget |
 | `sdk.cards` | Bind and manage debit cards |
 | `sdk.wallets` | Create, list and update crypto wallets |
@@ -148,6 +150,61 @@ await sdk.documents.delete(customer.uuid, invoice.id);
 - `description` is required when `document_type` is `ADDITIONAL_DOCUMENTS`. Keep it within 255 characters: OwlPay's documentation gives both 255 and 500 as the limit.
 - OwlPay accepts PDF, JPG and PNG files up to 8 MB, and images of at least 100 KB. The SDK does not check this, so a rejected file throws an `OwlPayAPIError` with code `2005`. The SDK throws by itself only when the file has no name.
 - `list` filters: `document_type`, `transfer_id` and `page`.
+
+## Onboarding
+
+Customers must be verified before they can transfer. They accept the agreement first (`agreement_link`), then you send their data. Harbor reviews it later, so follow the `status` with `get` or the `customer_onboarding.*` webhooks.
+
+Individuals are verified in levels:
+
+```ts
+// Level 1: US residents only, no other fields
+await sdk.individualOnboarding.start(customer.uuid, {
+  kyc_level: 1,
+  nationality: 'US',
+  residence: { country: 'US', state: 'WA' },
+});
+
+const { data: standing } = await sdk.individualOnboarding.get(customer.uuid);
+console.log(standing.status, standing.kyc_level, standing.next_level, standing.transfers_blocked);
+
+// Level 1 to 2: send what level 1 did not collect
+await sdk.individualOnboarding.upgrade(customer.uuid, {
+  residence: { street: '200 Pine St', sub_street: 'Apt 5', city: 'Seattle', postal_code: '98101' },
+  occupation: 'legislators_and_senior_officials',
+  purpose_of_use: ['payments'],
+  ssn: '123456789',
+  identity_document: { type: 'PASSPORT', country: 'US', front: passportImageBase64 },
+});
+
+// Level 2 to 3: send a reason
+await sdk.individualOnboarding.upgrade(customer.uuid, { reason: 'Higher monthly limit for contractor payouts.' });
+```
+
+You can also start at level 2, the only option outside the US. Send `ssn` for US residents and `tax_id` for everybody else.
+
+Businesses send the company, its people and its documents in one request:
+
+```ts
+import type { StartBusinessOnboardingRequest } from 'owlpay-sdk';
+
+const request: StartBusinessOnboardingRequest = {
+  company,            // BusinessOnboardingCompany
+  associated_persons, // AssociatedPerson[]: `type` decides which fields are required
+  company_files: [{ file_type: 'corporate_registration_documents', files: [registrationPdfBase64] } /* , ... */],
+};
+await sdk.businessOnboarding.start(business.uuid, request);
+
+const { data: onboarding } = await sdk.businessOnboarding.get(business.uuid);
+if (onboarding.status === 'action_required') {
+  console.log(onboarding.pending_requirements); // [{ resultCode: 109, description: '...' }]
+  await sdk.businessOnboarding.update(business.uuid, correctedRequest); // all three sections, see below
+}
+```
+
+- **Corrections replace data.** Each section you pass to `businessOnboarding.update` replaces the stored one completely. OwlPay's reference says the others do not change, but its guide says the whole request is replaced, so send all three sections. `individualOnboarding.resubmit` replaces the whole submission, so send every field again.
+- Files are base64 strings of at most 10 MB decoded. OwlPay's guides ask for at least 100 KB, and at most 8 MB for identity documents. Raise `timeoutMs` for large files.
+- The SDK never puts request data, such as an SSN or a file, in its error messages. An `OwlPayAPIError` has the message and `body` that OwlPay sent.
 
 ## Wallets
 
