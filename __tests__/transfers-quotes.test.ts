@@ -9,6 +9,7 @@ import type {
   ListTransfersParams,
   Paginated,
   PaymentMethod,
+  SettlementTimeUnit,
   QuoteFee,
   QuoteItem,
   QuoteRequest,
@@ -602,6 +603,51 @@ describe('quote response (type level)', () => {
     };
     const methods: PaymentMethod[] = ['ON_CHAIN', 'WIRE', 'ACH_PULL', 'DEBIT_CARD', 'RTP', 'SPEI', 'FUTURE_METHOD'];
     expect([item.fees.length, methods.length]).toEqual([2, 7]);
+  });
+
+  test('a fiat payout quote can settle in minutes and leaves out the crypto fields', () => {
+    // Trimmed from a live US to US response, 2026-07-31.
+    const rtp: QuoteItem = {
+      id: 'quote_rtp',
+      payment_method: 'RTP',
+      payment_method_label: 'Real-Time Payment (RTP)',
+      routing_key: 'rtk_1',
+      chain: 'ethereum',
+      source_country: 'US',
+      destination_country: 'US',
+      source_amount: '100.000000',
+      source_currency: 'USDC',
+      destination_amount: '100.00',
+      destination_currency: 'USD',
+      exchange_rate: '1.00',
+      exchange_pair: 'USDC/USD',
+      fiat_settlement_time_min: 0,
+      fiat_settlement_time_max: 5,
+      fiat_settlement_time_unit: 'MINUTES',
+      source_type: 'individual',
+      destination_type: 'individual',
+      quote_expire_date: '2026-07-31T18:00:00Z',
+      crypto_funds_settlement_expire_date: null,
+      fees: [],
+      created_at: '2026-07-31T17:49:00Z',
+      updated_at: '2026-07-31T17:49:00Z',
+    };
+    const fedwire: QuoteItem = { ...rtp, payment_method: 'FEDWIRE', fiat_settlement_time_unit: 'DAYS' };
+    const onChain: QuoteItem = {
+      ...rtp,
+      payment_method: 'ON_CHAIN',
+      destination_chain: 'ethereum',
+      crypto_settlement_time_min: 1,
+      crypto_settlement_time_max: 5,
+      crypto_settlement_time_unit: 'MINUTES',
+      fiat_settlement_time_min: null,
+      fiat_settlement_time_max: null,
+      fiat_settlement_time_unit: null,
+    };
+    assertType<Equal<QuoteItem['fiat_settlement_time_unit'], SettlementTimeUnit | null>>();
+    assertType<Equal<QuoteItem['destination_chain'], string | null | undefined>>();
+    assertType<Equal<QuoteItem['crypto_settlement_time_unit'], SettlementTimeUnit | null | undefined>>();
+    expect([rtp, fedwire, onChain].map((q) => q.fiat_settlement_time_unit)).toEqual(['MINUTES', 'DAYS', null]);
   });
 
   test('request amounts are numbers and response amounts are strings', () => {

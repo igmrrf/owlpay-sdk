@@ -1102,11 +1102,17 @@ export type PaymentMethod =
   | "ON_CHAIN"
   | "WIRE"
   | "DOMESTIC_WIRE"
+  | "FEDWIRE"
+  | "ACH"
   | "ACH_PULL"
   | "DEBIT_CARD"
   | "RTP"
+  | "FEDNOW"
   | "SPEI"
   | (string & {});
+
+/** Unit of the `*_settlement_time_min` and `*_settlement_time_max` fields. Open union: Harbor can add units. */
+export type SettlementTimeUnit = "MINUTES" | "DAYS" | (string & {});
 
 /**
  * Body for `POST /api/v2/transfers/quotes`. Set either `source.amount` or `destination.amount`: sending both is
@@ -1244,15 +1250,20 @@ export interface QuoteItem {
   source_currency: string;
   destination_amount: string;
   destination_currency: string;
-  destination_chain: string | null;
+  /** Left out of fiat payout quotes. */
+  destination_chain?: string | null;
   exchange_rate: string;
   exchange_pair: string;
-  crypto_settlement_time_min: number | null;
-  crypto_settlement_time_max: number | null;
-  crypto_settlement_time_unit: "MINUTES" | null;
+  /** Left out of fiat payout quotes. */
+  crypto_settlement_time_min?: number | null;
+  /** Left out of fiat payout quotes. */
+  crypto_settlement_time_max?: number | null;
+  /** Left out of fiat payout quotes. */
+  crypto_settlement_time_unit?: SettlementTimeUnit | null;
   fiat_settlement_time_min: number | null;
   fiat_settlement_time_max: number | null;
-  fiat_settlement_time_unit: "DAYS" | null;
+  /** Depends on the payment method: `RTP` uses `MINUTES`, for example. Read it before you show the time. */
+  fiat_settlement_time_unit: SettlementTimeUnit | null;
   source_type: "individual" | "business" | null;
   destination_type: "individual" | "business" | null;
   quote_expire_date: string;
