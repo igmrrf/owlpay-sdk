@@ -1,5 +1,13 @@
-import type { CreateTransferRequest, TransferResponse, WithdrawalSetting } from '../types.ts';
+import type {
+  CreateTransferRequest,
+  ListTransfersParams,
+  Paginated,
+  Transfer,
+  TransferResponse,
+  WithdrawalSetting,
+} from '../types.ts';
 import type { OwlPayClient } from '../client.ts';
+import { collectAll, paginate, toQueryParams } from '../pagination.ts';
 
 export class TransfersService {
   constructor(private client: OwlPayClient) {}
@@ -21,8 +29,36 @@ export class TransfersService {
     return this.client.get<TransferResponse>(`/api/v2/transfers/${encodeURIComponent(uuid)}`);
   }
 
-  list(params?: Record<string, string>): Promise<{ data: TransferResponse['data'][] }> {
-    return this.client.get<{ data: TransferResponse['data'][] }>('/api/v2/transfers', params);
+  /**
+   * List one page of transfers. The page size is fixed by the server.
+   * @example
+   * const { data, links, meta } = await sdk.transfers.list({ type: 'off-ramp', page: 2 });
+   */
+  list(params?: ListTransfersParams): Promise<Paginated<Transfer>>;
+  /** @deprecated Pass {@link ListTransfersParams}, with `page` as a number. `per_page` has no effect. */
+  list(params?: Record<string, string>): Promise<Paginated<Transfer>>;
+  list(params?: ListTransfersParams | Record<string, string>): Promise<Paginated<Transfer>> {
+    return this.client.get<Paginated<Transfer>>('/api/v2/transfers', toQueryParams(params));
+  }
+
+  /**
+   * Iterate over every transfer matching `params`, fetching pages on demand.
+   * Starts at `params.page` (default 1). API errors are thrown from the loop.
+   * @example
+   * for await (const transfer of sdk.transfers.iterate({ status: 'completed' })) { ... }
+   */
+  iterate(params?: ListTransfersParams): AsyncGenerator<Transfer, void, undefined> {
+    return paginate<Transfer, ListTransfersParams>((p) => this.list(p), params);
+  }
+
+  /**
+   * Fetch every transfer matching `params` into one array. Use `iterate` for large lists.
+   * @example
+   * // After a timeout: was the create accepted?
+   * const [transfer] = await sdk.transfers.listAll({ application_transfer_uuid });
+   */
+  listAll(params?: ListTransfersParams): Promise<Transfer[]> {
+    return collectAll(this.iterate(params));
   }
 
   getWithdrawalSettings(): Promise<{ data: WithdrawalSetting[] }> {

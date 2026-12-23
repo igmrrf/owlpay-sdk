@@ -347,37 +347,126 @@ export interface WalletRecord {
 
 // ─── Quote Types ──────────────────────────────────────────────────────────────
 
-export type PaymentMethod = "ON_CHAIN" | "WIRE" | "ACH_PULL" | "DEBIT_CARD";
+/** Open union: Harbor can add payment methods, so handle values that are not listed here. */
+export type PaymentMethod =
+  | "ON_CHAIN"
+  | "WIRE"
+  | "DOMESTIC_WIRE"
+  | "ACH_PULL"
+  | "DEBIT_CARD"
+  | "RTP"
+  | "SPEI"
+  | (string & {});
 
+/**
+ * Body for `POST /api/v2/transfers/quotes`. Set either `source.amount` or `destination.amount`: sending both is
+ * rejected with `422`.
+ */
 export interface QuoteRequest {
   source: {
+    /**
+     * Harbor requires it. For an off-ramp this is the sending customer's registered country: with `on_behalf_of`,
+     * creating a transfer from the quote is rejected when the two do not match.
+     */
     country?: string;
+    /**
+     * Chain of a stablecoin source. Not needed when `funding` is `"balance"`.
+     *
+     * @remarks Sources disagree: the API reference marks it as required for every quote; the Harbor guides ask for it
+     * only when the asset is a stablecoin.
+     */
     chain?: string;
     asset: string;
+    /** Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
+    /** Harbor requires it. */
     type?: "individual" | "business";
+    /** Where the funds come from. Default `"wallet"`. `"balance"` needs `asset: "USDC"`. */
+    funding?: "wallet" | "balance" | null | undefined;
+    /** Off-ramp only. */
+    payment_instrument?:
+      | {
+          /** Sending wallet. A blocked wallet is rejected with `422` (code `3113`). */
+          address?: string | null | undefined;
+        }
+      | undefined;
   };
   destination: {
+    /**
+     * Country of a fiat payout.
+     *
+     * @remarks Sources disagree: the API reference marks it as required for every quote; the Harbor guides accept
+     * `chain` instead for a stablecoin.
+     */
     country?: string;
+    /**
+     * Chain of a stablecoin destination.
+     *
+     * @remarks Documented in the Harbor guides only.
+     */
     chain?: string;
     asset: string;
+    /** Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
+    /** Harbor requires it. */
     type?: "individual" | "business";
   };
+  /**
+   * Your commission: a percentage, a fixed amount, or both.
+   *
+   * @remarks Sources disagree: the Harbor guides type both values as strings, the API reference as numbers.
+   */
   commission?: {
+    /** 0 to 100, so `1.05` means 1.05%. Sent as a JSON number. */
     percentage?: number;
+    /** Fixed fee, 0 or more. Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
   };
+  /**
+   * Customer uuid (`cus_...`). Limits the quotes to that customer's payment methods and adds `customer_limits` to each
+   * quote. Required when `extensions.product_tag` is `"payment_intent"`.
+   */
+  on_behalf_of?: string | null | undefined;
+  /** Who pays the gas fee. Default `"wallet_owner"`. */
+  gas_fee_payer?: "owlpay" | "wallet_owner" | undefined;
+  /** Gasless off-ramp only. */
+  gas_fee_pricing?: "dynamic" | null | undefined;
+  extensions?:
+    | {
+        product_tag: "payment_intent";
+        payment_intent_id: string;
+      }
+    | null
+    | undefined;
 }
 
 export interface QuoteFee {
-  type: "HARBOR_FEE" | "COMMISSION_FEE";
+  /** Open union: Harbor can add fee types. `BLOCKCHAIN_NETWORK_FEE` appears on on-chain quotes. */
+  type:
+    | "HARBOR_FEE"
+    | "COMMISSION_FEE"
+    | "BLOCKCHAIN_NETWORK_FEE"
+    | (string & {});
   amount: string;
   currency: string;
   charge_from: string;
   payer: string;
+  /** @remarks Documented in the Harbor guides only. */
+  label?: string;
+  /**
+   * Whether the fee is taken out of the transferred amount.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  is_deducted_from_amount?: boolean;
 }
 
+/**
+ * Transfer limits of the customer in `on_behalf_of`, as decimal strings.
+ *
+ * A `*_limit` of `0` means no limit. It can be formatted as `"0"` or `"0.00"`, so compare it as a number. Check the
+ * `*_limit` before you read the matching `*_remaining`.
+ */
 export interface CustomerLimits {
   per_transaction_limit: string;
   daily_limit: string;
@@ -394,7 +483,10 @@ export interface CustomerLimits {
 
 export interface QuoteItem {
   id: string;
+  routing_key?: string;
   payment_method: PaymentMethod;
+  /** Display name of `payment_method`. */
+  payment_method_label?: string;
   chain: string | null;
   source_country: string | null;
   destination_country: string | null;
@@ -416,13 +508,44 @@ export interface QuoteItem {
   quote_expire_date: string;
   crypto_funds_settlement_expire_date: string | null;
   fees: QuoteFee[];
+  /** Only present when the quote request had `on_behalf_of`. A `*_limit` of `0` means no limit. */
   customer_limits?: CustomerLimits;
   created_at: string;
   updated_at: string;
 }
 
+/** One quote per available payment method. */
 export interface QuoteResponse {
   data: QuoteItem[];
+}
+
+/** A JSON Schema (Draft 2020-12) node. Keywords that are not listed here are typed `unknown`. */
+export interface JsonSchema {
+  type?: string | string[];
+  title?: string;
+  description?: string;
+  $comment?: string;
+  /** Schemas of the allowed fields, by field name. */
+  properties?: Record<string, JsonSchema>;
+  /** Names of the fields that must be sent. */
+  required?: string[];
+  enum?: unknown[];
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  [keyword: string]: unknown;
+}
+
+/**
+ * Response of `GET /api/v2/transfers/quotes/{id}/requirements`: the JSON Schema that the `transfers.create` body must
+ * match for this quote. It is the schema itself, without a `data` envelope.
+ */
+export interface QuoteRequirements extends JsonSchema {
+  $schema?: string;
+  /** Name of the route, such as `HK_WIRE`. */
+  title?: string;
+  /** JSON string with `bank_title` and `mapping_version`. */
+  $comment?: string;
 }
 
 // ─── Transfer Types ───────────────────────────────────────────────────────────
@@ -499,6 +622,12 @@ export interface PayoutInstrument {
 
 export interface PaymentInstrument {
   address?: string;
+  /**
+   * Send either `address` or `wallet_uuid`, as listed by `quotes.getRequirements()`.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  wallet_uuid?: string | null | undefined;
   [key: string]: unknown;
 }
 
@@ -656,6 +785,19 @@ export interface FaucetResponse {
 
 // ─── Transfer Request ─────────────────────────────────────────────────────────
 
+/** Beneficiary details sent in {@link CreateTransferRequest}. */
+export interface CreateTransferBeneficiaryInfo
+  extends Omit<BeneficiaryInfo, "beneficiary_address"> {
+  beneficiary_address: Omit<BeneficiaryInfo["beneficiary_address"], "city"> & {
+    /** Not required on every route: check `quotes.getRequirements()`. */
+    city?: string;
+  };
+}
+
+/**
+ * Body for `POST /api/v2/transfers`. The fields to send depend on the quote: read them from
+ * `quotes.getRequirements()`. Fields that the quote does not list are rejected with `422` (code `2005`).
+ */
 export interface CreateTransferRequest {
   quote_id: string;
   on_behalf_of: string;
@@ -663,11 +805,16 @@ export interface CreateTransferRequest {
   source?: {
     payment_instrument?: PaymentInstrument;
   };
+  /** Harbor requires it. */
   destination?: {
     payout_instrument?: PayoutInstrument;
-    beneficiary_info?: BeneficiaryInfo;
+    beneficiary_info?: CreateTransferBeneficiaryInfo;
     is_self_transfer?: boolean;
     transfer_purpose?: TransferPurpose;
+    /** Type of the wallet that receives an on-ramp. */
+    beneficiary_receiving_wallet_type?: string | undefined;
+    /** Institution that holds the wallet that receives an on-ramp. */
+    beneficiary_institution_name?: string | undefined;
     /**
      * Optional payment reference for the payout, such as an invoice number. Not an identifier: never derive
      * `application_transfer_uuid` from it.
@@ -679,7 +826,43 @@ export interface CreateTransferRequest {
      */
     payment_reference?: string;
   };
+  recipient_id?: string | undefined;
+  compliance_document_ids?: string[] | undefined;
+  /**
+   * Off-ramp and swap only. Blockchain address that pre-fills the refund address if the transfer fails later. It never
+   * triggers a refund by itself.
+   */
+  refund_address?: string | undefined;
+  /** Where to send the customer after they bind a debit card for the payout. */
+  card_binding?:
+    | {
+        success_url: string;
+        failure_url: string;
+      }
+    | undefined;
   meta_data?: Record<string, unknown> | undefined;
+}
+
+/** Query parameters for `GET /api/v2/transfers`. Undefined values are not sent. The page size is fixed. */
+export interface ListTransfersParams {
+  /**
+   * @remarks Sources disagree: the API reference filter does not list every status that the Harbor guides define (such
+   * as `pending_external`).
+   */
+  status?: TransferStatus | undefined;
+  type?: "on-ramp" | "off-ramp" | "swap" | undefined;
+  /** Transfers created on or after this date (`YYYY-MM-DD`). */
+  created_from?: string | undefined;
+  /** Transfers created on or before this date (`YYYY-MM-DD`). */
+  created_to?: string | undefined;
+  /**
+   * Exact match. Use it after a timeout to check whether a create was accepted: an empty list means no such transfer.
+   */
+  application_transfer_uuid?: string | undefined;
+  /** Customer uuid (`cus_...`). A customer that is not yours returns an empty list. */
+  on_behalf_of?: string | undefined;
+  /** Page number, starting at 1. */
+  page?: number | undefined;
 }
 
 // ─── Withdrawal Settings ──────────────────────────────────────────────────────
@@ -704,8 +887,15 @@ export interface WithdrawalSetting {
 
 // ─── Commission Types ─────────────────────────────────────────────────────────
 
+/**
+ * Commission input, usable as `QuoteRequest.commission`. Responses return commissions as decimal strings instead.
+ *
+ * @remarks Sources disagree: the Harbor guides type both values as strings, the API reference as numbers.
+ */
 export interface CommissionConfig {
+  /** 0 to 100, so `1.05` means 1.05%. Sent as a JSON number. */
   percentage: number;
+  /** Fixed fee, 0 or more. Sent as a JSON number. Round it to the asset's precision before passing it. */
   amount: number;
 }
 

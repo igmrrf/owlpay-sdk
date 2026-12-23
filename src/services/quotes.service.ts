@@ -1,4 +1,4 @@
-import type { QuoteRequest, QuoteResponse } from '../types.ts';
+import type { QuoteRequest, QuoteRequirements, QuoteResponse } from '../types.ts';
 import type { OwlPayClient } from '../client.ts';
 
 export class QuotesService {
@@ -8,8 +8,12 @@ export class QuotesService {
     return this.client.post<QuoteResponse>('/api/v2/transfers/quotes', req, idempotencyKey ? { idempotencyKey } : {});
   }
 
-  getRequirements(quoteId: string): Promise<Record<string, unknown>> {
-    return this.client.get<Record<string, unknown>>(
+  /**
+   * Get the JSON Schema (Draft 2020-12) that the `transfers.create` body must match for this quote.
+   * An unknown quote throws a `404` with code `2001`.
+   */
+  getRequirements(quoteId: string): Promise<QuoteRequirements> {
+    return this.client.get<QuoteRequirements>(
       `/api/v2/transfers/quotes/${encodeURIComponent(quoteId)}/requirements`,
     );
   }
