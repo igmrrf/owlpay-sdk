@@ -549,6 +549,40 @@ describe('TransfersService', () => {
       expect(opts).toEqual({ idempotencyKey: 'app-txfr-uuid-001' });
     });
 
+    test('sends destination.payment_reference unchanged when provided', async () => {
+      await service.create({
+        ...baseReq,
+        destination: { payment_reference: 'Invoice 1234' },
+      });
+
+      const [, body] = mocks.mockPost.mock.calls[0] as [string, Record<string, any>];
+      expect(body.destination.payment_reference).toBe('Invoice 1234');
+      expect('payment_reference' in body).toBe(false);
+    });
+
+    test('omits payment_reference from the body when not provided', async () => {
+      await service.create({ ...baseReq, destination: { is_self_transfer: true } });
+
+      const [, body] = mocks.mockPost.mock.calls[0] as [string, Record<string, any>];
+      expect(JSON.stringify(body)).not.toContain('payment_reference');
+    });
+
+    test('idempotency key does not depend on payment_reference', async () => {
+      await service.create({ ...baseReq, destination: { payment_reference: 'REF-A' } });
+      await service.create({ ...baseReq, destination: { payment_reference: 'REF-B' } });
+
+      const keys = mocks.mockPost.mock.calls.map(
+        (c: unknown) => (c as unknown as [string, unknown, { idempotencyKey: string }])[2].idempotencyKey,
+      );
+      expect(keys).toEqual(['app-txfr-uuid-001', 'app-txfr-uuid-001']);
+    });
+
+    test('rejects payment_reference at the request root at compile time', () => {
+      // @ts-expect-error payment_reference belongs under destination
+      const req: Parameters<TransfersService['create']>[0] = { ...baseReq, payment_reference: 'X' };
+      expect(req).toBeDefined();
+    });
+
     test('returns the value resolved by the client', async () => {
       const fakeResponse = { data: { uuid: 'txfr_abc', status: 'pending' } };
       mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));

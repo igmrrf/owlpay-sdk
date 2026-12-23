@@ -1,6 +1,6 @@
 {
   "name": "owlpay-sdk",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "TypeScript SDK for the OwlPay Harbor API",
   "license": "MIT",
   "author": "Igbiriki Francis <francis.igbiriki@gmail.com>",

@@ -367,7 +367,6 @@ export interface Transfer {
     transfer_purpose?: TransferPurpose;
   };
   application_transfer_uuid: string;
-  payment_reference?: string;
   transfer_instructions:
     | OnRampWireInstructions
     | OnChainInstructions
@@ -442,7 +441,6 @@ export interface CreateTransferRequest {
   quote_id: string;
   on_behalf_of: string;
   application_transfer_uuid: string;
-  payment_reference?: string;
   source?: {
     payment_instrument?: PaymentInstrument;
   };
@@ -451,6 +449,16 @@ export interface CreateTransferRequest {
     beneficiary_info?: BeneficiaryInfo;
     is_self_transfer?: boolean;
     transfer_purpose?: TransferPurpose;
+    /**
+     * Optional payment reference for the payout, such as an invoice number. Not an identifier: never derive
+     * `application_transfer_uuid` from it.
+     *
+     * Send only if `quotes.getRequirements()` lists `destination.properties.payment_reference` for this quote, and
+     * check the length and pattern there: they vary per route. Unlisted fields are rejected with `422` (code `2005`).
+     *
+     * @remarks Documented in the Harbor guides only.
+     */
+    payment_reference?: string;
   };
   meta_data?: Record<string, unknown> | undefined;
 }
