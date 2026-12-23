@@ -19,6 +19,15 @@ interface RequestOptions {
   params?: Record<string, string>;
 }
 
+interface JsonRequestOptions extends RequestOptions {
+  /** `'json'` (default) parses the response. `'bytes'` returns the raw body, and is only accepted by `request`. */
+  responseType?: 'json';
+}
+
+interface BytesRequestOptions extends RequestOptions {
+  responseType: 'bytes';
+}
+
 export interface OwlPayClientOptions {
   /** Per-attempt timeout in milliseconds, covering the headers and the body (default: 30 000). */
   timeoutMs?: number | undefined;
@@ -91,18 +100,34 @@ export class OwlPayClient {
     }
   }
 
-  async request<T>(
+  /**
+   * Send one API request, with retries.
+   * A `FormData` body is sent as `multipart/form-data`; any other body is sent as JSON.
+   * With `responseType: 'bytes'` the result is the raw response body, whatever its `Content-Type`.
+   * Otherwise it is the parsed JSON, or `undefined` for a 204.
+   */
+  request(method: Method, path: string, body: unknown, options: BytesRequestOptions): Promise<Uint8Array>;
+  request<T>(method: Method, path: string, body?: unknown, options?: JsonRequestOptions): Promise<T>;
+  // Keep last: `Parameters<OwlPayClient['request']>` reads this one, and a subclass may use it to override `request`.
+  request<T>(method: Method, path: string, body?: unknown, options?: RequestOptions): Promise<T>;
+  async request(
     method: Method,
     path: string,
     body?: unknown,
-    options: RequestOptions = {},
-  ): Promise<T> {
+    options: JsonRequestOptions | BytesRequestOptions = {},
+  ): Promise<unknown> {
+    const asBytes = options.responseType === 'bytes';
+    const isForm = body instanceof FormData;
     const isMutating = ['POST', 'PATCH', 'PUT'].includes(method);
     const headers: Record<string, string> = { ...this.defaultHeaders };
 
-    if (body !== undefined) {
+    // fetch sets the multipart Content-Type itself, because only it knows the boundary.
+    if (body !== undefined && !isForm) {
       headers['Content-Type'] = 'application/json';
     }
+
+    // Errors are still JSON when the result is a file.
+    if (asBytes) headers.Accept = 'application/pdf, application/json';
 
     if (isMutating) {
       headers['X-Idempotency-Key'] = options.idempotencyKey ?? crypto.randomUUID();
@@ -117,12 +142,12 @@ export class OwlPayClient {
     const init: RequestInit = {
       method,
       headers: new Headers(headers),
-      body: body !== undefined ? JSON.stringify(body) : null,
+      body: isForm ? body : body !== undefined ? JSON.stringify(body) : null,
     };
 
     for (let retryCount = 0; ; retryCount++) {
       try {
-        return await this.attempt<T>(url, init);
+        return await this.attempt(url, init, asBytes);
       } catch (err) {
         if (!(retryCount < this.maxRetries) || !isRetryable(err)) throw err;
         const delay = retryDelay(err, retryCount);
@@ -131,13 +156,18 @@ export class OwlPayClient {
     }
   }
 
-  private async attempt<T>(url: string, init: RequestInit): Promise<T> {
-    const { res, text } = await this.send(url, init);
+  private async attempt(url: string, init: RequestInit, asBytes: boolean): Promise<unknown> {
+    const { res, bytes } = await this.send(url, init);
+    // Decoding a file as text is wasted work. A 202 can be the conflict below instead of a file.
+    if (asBytes && res.ok && res.status !== 202) return bytes;
+    const text = new TextDecoder().decode(bytes);
     if (!res.ok) throw createAPIError(res, text);
+    if (res.status === 204) return undefined;
     let body: unknown;
     try {
       body = JSON.parse(text);
     } catch (cause) {
+      if (asBytes) return bytes;
       throw new OwlPayError('OwlPay API returned a response that is not valid JSON', {
         status: res.status,
         body: text,
@@ -146,16 +176,16 @@ export class OwlPayClient {
     }
     // Sent with a 202 while an earlier attempt with the same key is still running: not a result.
     if (isIdempotencyConflict(body)) throw createAPIError(res, text);
-    return body as T;
+    return asBytes ? bytes : body;
   }
 
   /** Send one request and read the whole body, both within `timeoutMs`. */
-  private async send(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+  private async send(url: string, init: RequestInit): Promise<{ res: Response; bytes: Uint8Array }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await fetch(url, { ...init, signal: controller.signal });
-      return { res, text: await res.text() };
+      return { res, bytes: new Uint8Array(await res.arrayBuffer()) };
     } catch (cause) {
       if (controller.signal.aborted) {
         throw new OwlPayTimeoutError(`OwlPay request timed out after ${this.timeoutMs} ms`, { cause });
@@ -171,15 +201,15 @@ export class OwlPayClient {
     return this.request<T>('GET', path, undefined, params ? { params } : {});
   }
 
-  post<T>(path: string, body?: unknown, opts?: RequestOptions): Promise<T> {
+  post<T>(path: string, body?: unknown, opts?: JsonRequestOptions): Promise<T> {
     return this.request<T>('POST', path, body, opts);
   }
 
-  patch<T>(path: string, body?: unknown, opts?: RequestOptions): Promise<T> {
+  patch<T>(path: string, body?: unknown, opts?: JsonRequestOptions): Promise<T> {
     return this.request<T>('PATCH', path, body, opts);
   }
 
-  put<T>(path: string, body?: unknown, opts?: RequestOptions): Promise<T> {
+  put<T>(path: string, body?: unknown, opts?: JsonRequestOptions): Promise<T> {
     return this.request<T>('PUT', path, body, opts);
   }
 

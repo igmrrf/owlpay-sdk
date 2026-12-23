@@ -8,6 +8,7 @@ export {
 } from './errors.ts';
 export { OwlPayClient } from './client.ts';
 export type { OwlPayClientOptions } from './client.ts';
+export type { FileInput } from './file-input.ts';
 export { paginate, collectAll, toQueryParams } from './pagination.ts';
 export type { QueryValue } from './pagination.ts';
 export { verifyWebhookSignature } from './verify-webhook.ts';

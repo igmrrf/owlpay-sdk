@@ -382,6 +382,8 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `PaymentMethod` and `QuoteFee.type` are open unions with more members. An exhaustive `switch` over them needs a `default` branch, and a `Record<PaymentMethod, ...>` needs the new keys (or `Partial`).
 - `beneficiary_address.city` is optional in `CreateTransferRequest`, because some routes do not require it.
 - `QuoteRequest` now names more of Harbor's fields, such as `gas_fee_payer` and `source.funding`. A plain `string` variable no longer fits the ones with fixed values.
+- The low-level client accepts a `FormData` body, which it used to send as `{}`, and `responseType: 'bytes'`. See [Uploads and downloads](#uploads-and-downloads).
+- A `204` response resolves to `undefined`. It used to throw, because the empty body is not valid JSON.
 
 ## Low-level client
 
@@ -392,6 +394,35 @@ const client = new OwlPayClient('key', 'sandbox', { timeoutMs: 10_000 }); // sam
 const data = await client.get<MyType>('/api/v1/some-endpoint');
 await client.post('/api/v1/resource', { field: 'value' });
 await client.put('/api/v1/resource/1', { field: 'value' });
+```
+
+### Uploads and downloads
+
+Pass a `FormData` body to send `multipart/form-data`. Idempotency keys, retries and errors work as they do for JSON:
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const form = new FormData();
+form.append('document_type', 'INVOICE');
+form.append('file', new Blob([await readFile('invoice.pdf')]), 'invoice.pdf'); // OwlPay checks the file extension
+await client.post(`/api/v1/customers/${customerUuid}/documents`, form);
+```
+
+`timeoutMs` includes the time to send the file, so raise it for large files on slow connections.
+
+Pass `responseType: 'bytes'` to `request` to get the response body as a `Uint8Array` instead of parsed JSON. Error responses still throw an `OwlPayAPIError`:
+
+```ts
+const pdf = await client.request('GET', `/api/v2/transfers/${transferUuid}/payment-confirmation`, undefined, {
+  responseType: 'bytes',
+});
+```
+
+A `204` response has no body, so it resolves to `undefined`:
+
+```ts
+await client.delete<void>(`/api/v1/wallets/${walletUuid}`);
 ```
 
 ## TypeScript
