@@ -299,6 +299,24 @@ export interface CreateWalletRequest {
   meta_data?: Record<string, unknown> | undefined;
 }
 
+/**
+ * Body of `PATCH /api/v1/wallets/{uuid}`. Harbor clears a field you leave out (or set to `undefined`) to `null`, so
+ * send both every time.
+ */
+export interface UpdateWalletRequest {
+  application_reference_id?: string | null | undefined;
+  description?: string | null | undefined;
+  /** @deprecated Not sent. Harbor accepts `meta_data` only when the wallet is created. Will be removed in 2.0.0. */
+  meta_data?: Record<string, unknown> | undefined;
+}
+
+/** Query params of `GET /api/v1/wallets`. */
+export interface ListWalletsParams {
+  /** Page number, starting at 1. */
+  page?: number | string | undefined;
+  per_page?: number | string | undefined;
+}
+
 export interface Wallet {
   uuid: string;
   chain: string;
@@ -329,37 +347,126 @@ export interface WalletRecord {
 
 // ─── Quote Types ──────────────────────────────────────────────────────────────
 
-export type PaymentMethod = "ON_CHAIN" | "WIRE" | "ACH_PULL" | "DEBIT_CARD";
+/** Open union: Harbor can add payment methods, so handle values that are not listed here. */
+export type PaymentMethod =
+  | "ON_CHAIN"
+  | "WIRE"
+  | "DOMESTIC_WIRE"
+  | "ACH_PULL"
+  | "DEBIT_CARD"
+  | "RTP"
+  | "SPEI"
+  | (string & {});
 
+/**
+ * Body for `POST /api/v2/transfers/quotes`. Set either `source.amount` or `destination.amount`: sending both is
+ * rejected with `422`.
+ */
 export interface QuoteRequest {
   source: {
+    /**
+     * Harbor requires it. For an off-ramp this is the sending customer's registered country: with `on_behalf_of`,
+     * creating a transfer from the quote is rejected when the two do not match.
+     */
     country?: string;
+    /**
+     * Chain of a stablecoin source. Not needed when `funding` is `"balance"`.
+     *
+     * @remarks Sources disagree: the API reference marks it as required for every quote; the Harbor guides ask for it
+     * only when the asset is a stablecoin.
+     */
     chain?: string;
     asset: string;
+    /** Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
+    /** Harbor requires it. */
     type?: "individual" | "business";
+    /** Where the funds come from. Default `"wallet"`. `"balance"` needs `asset: "USDC"`. */
+    funding?: "wallet" | "balance" | null | undefined;
+    /** Off-ramp only. */
+    payment_instrument?:
+      | {
+          /** Sending wallet. A blocked wallet is rejected with `422` (code `3113`). */
+          address?: string | null | undefined;
+        }
+      | undefined;
   };
   destination: {
+    /**
+     * Country of a fiat payout.
+     *
+     * @remarks Sources disagree: the API reference marks it as required for every quote; the Harbor guides accept
+     * `chain` instead for a stablecoin.
+     */
     country?: string;
+    /**
+     * Chain of a stablecoin destination.
+     *
+     * @remarks Documented in the Harbor guides only.
+     */
     chain?: string;
     asset: string;
+    /** Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
+    /** Harbor requires it. */
     type?: "individual" | "business";
   };
+  /**
+   * Your commission: a percentage, a fixed amount, or both.
+   *
+   * @remarks Sources disagree: the Harbor guides type both values as strings, the API reference as numbers.
+   */
   commission?: {
+    /** 0 to 100, so `1.05` means 1.05%. Sent as a JSON number. */
     percentage?: number;
+    /** Fixed fee, 0 or more. Sent as a JSON number. Round it to the asset's precision before passing it. */
     amount?: number;
   };
+  /**
+   * Customer uuid (`cus_...`). Limits the quotes to that customer's payment methods and adds `customer_limits` to each
+   * quote. Required when `extensions.product_tag` is `"payment_intent"`.
+   */
+  on_behalf_of?: string | null | undefined;
+  /** Who pays the gas fee. Default `"wallet_owner"`. */
+  gas_fee_payer?: "owlpay" | "wallet_owner" | undefined;
+  /** Gasless off-ramp only. */
+  gas_fee_pricing?: "dynamic" | null | undefined;
+  extensions?:
+    | {
+        product_tag: "payment_intent";
+        payment_intent_id: string;
+      }
+    | null
+    | undefined;
 }
 
 export interface QuoteFee {
-  type: "HARBOR_FEE" | "COMMISSION_FEE";
+  /** Open union: Harbor can add fee types. `BLOCKCHAIN_NETWORK_FEE` appears on on-chain quotes. */
+  type:
+    | "HARBOR_FEE"
+    | "COMMISSION_FEE"
+    | "BLOCKCHAIN_NETWORK_FEE"
+    | (string & {});
   amount: string;
   currency: string;
   charge_from: string;
   payer: string;
+  /** @remarks Documented in the Harbor guides only. */
+  label?: string;
+  /**
+   * Whether the fee is taken out of the transferred amount.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  is_deducted_from_amount?: boolean;
 }
 
+/**
+ * Transfer limits of the customer in `on_behalf_of`, as decimal strings.
+ *
+ * A `*_limit` of `0` means no limit. It can be formatted as `"0"` or `"0.00"`, so compare it as a number. Check the
+ * `*_limit` before you read the matching `*_remaining`.
+ */
 export interface CustomerLimits {
   per_transaction_limit: string;
   daily_limit: string;
@@ -376,7 +483,10 @@ export interface CustomerLimits {
 
 export interface QuoteItem {
   id: string;
+  routing_key?: string;
   payment_method: PaymentMethod;
+  /** Display name of `payment_method`. */
+  payment_method_label?: string;
   chain: string | null;
   source_country: string | null;
   destination_country: string | null;
@@ -398,31 +508,93 @@ export interface QuoteItem {
   quote_expire_date: string;
   crypto_funds_settlement_expire_date: string | null;
   fees: QuoteFee[];
+  /** Only present when the quote request had `on_behalf_of`. A `*_limit` of `0` means no limit. */
   customer_limits?: CustomerLimits;
   created_at: string;
   updated_at: string;
 }
 
+/** One quote per available payment method. */
 export interface QuoteResponse {
   data: QuoteItem[];
 }
 
+/** A JSON Schema (Draft 2020-12) node. Keywords that are not listed here are typed `unknown`. */
+export interface JsonSchema {
+  type?: string | string[];
+  title?: string;
+  description?: string;
+  $comment?: string;
+  /** Schemas of the allowed fields, by field name. */
+  properties?: Record<string, JsonSchema>;
+  /** Names of the fields that must be sent. */
+  required?: string[];
+  enum?: unknown[];
+  minLength?: number;
+  maxLength?: number;
+  pattern?: string;
+  [keyword: string]: unknown;
+}
+
+/**
+ * Response of `GET /api/v2/transfers/quotes/{id}/requirements`: the JSON Schema that the `transfers.create` body must
+ * match for this quote. It is the schema itself, without a `data` envelope.
+ */
+export interface QuoteRequirements extends JsonSchema {
+  $schema?: string;
+  /** Name of the route, such as `HK_WIRE`. */
+  title?: string;
+  /** JSON string with `bank_title` and `mapping_version`. */
+  $comment?: string;
+}
+
 // ─── Transfer Types ───────────────────────────────────────────────────────────
 
+/**
+ * Transfer status. Other values can appear, so handle a default case.
+ *
+ * A rejected transfer has status `reject`, while its webhook event is `transfer.status.rejected`.
+ *
+ * @remarks
+ * Sources disagree: the Harbor guides list `pending_external` and `pending_card_binding`, the API reference does not.
+ */
 export type TransferStatus =
   | "pending_customer_transfer_start"
+  /** @deprecated Not documented by Harbor. Will be removed in 2.0.0. */
   | "pending_customer_transfer_complete"
   | "pending_external"
+  /** Debit card payouts only. */
+  | "pending_card_binding"
   | "pending_harbor"
   | "on_hold"
   | "request_for_information"
+  /** @deprecated Not documented by Harbor. Will be removed in 2.0.0. */
   | "pending_customer"
   | "completed"
   | "refunded"
   | "expired"
   | "cancelled"
   | "reject"
-  | "error";
+  | "error"
+  | (string & {});
+
+/**
+ * Detail on top of {@link TransferStatus}. Other values can appear, so handle a default case.
+ *
+ * `awaiting_settlement` goes with `pending_customer_transfer_start`; `cpn_rfi` and `cpn_rfi_submitted` go with
+ * `request_for_information`.
+ *
+ * @remarks
+ * Sources disagree: the Harbor guides list the first three values. The last two are known only from the event names in
+ * the API reference, which lists no values for the field itself.
+ */
+export type TransferSubStatus =
+  | "awaiting_settlement"
+  | "cpn_rfi"
+  | "cpn_rfi_submitted"
+  | "awaiting_customer_authorization"
+  | "pending_sender_info"
+  | (string & {});
 
 export type TransferPurpose =
   | "TRANSFER_TO_OWN_ACCOUNT"
@@ -455,9 +627,22 @@ export type TransferPurpose =
   | "GENERAL_GOODS_OFFLINE";
 
 export interface TransferFee {
-  type: "HARBOR_FEE" | "COMMISSION_FEE";
+  /** Other fee types can appear. */
+  type: "HARBOR_FEE" | "COMMISSION_FEE" | "BLOCKCHAIN_NETWORK_FEE" | (string & {});
   amount: string;
   currency: string;
+  charge_from?: string;
+  payer?: string;
+  /**
+   * On-chain transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  label?: string;
+  /**
+   * On-chain transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  is_deducted_from_amount?: boolean;
 }
 
 export interface TransferReceipt {
@@ -468,7 +653,12 @@ export interface TransferReceipt {
   final_asset: string;
   final_amount: string;
   exchange_rate: string;
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
   transaction_hash: string | null;
+  tracking_number?: string;
+  tracking_number_status?: string | null;
 }
 
 export interface PayoutInstrument {
@@ -481,6 +671,12 @@ export interface PayoutInstrument {
 
 export interface PaymentInstrument {
   address?: string;
+  /**
+   * Send either `address` or `wallet_uuid`, as listed by `quotes.getRequirements()`.
+   *
+   * @remarks Documented in the Harbor guides only.
+   */
+  wallet_uuid?: string | null | undefined;
   [key: string]: unknown;
 }
 
@@ -516,6 +712,8 @@ export interface Transfer {
   uuid: string;
   object: "transfer";
   status: TransferStatus;
+  /** `null` when not applicable. Missing from the response to `transfers.create`. */
+  sub_status?: TransferSubStatus | null;
   type: "on-ramp" | "off-ramp" | "swap";
   settlement_strategy?: string;
   source_received?: boolean;
@@ -524,12 +722,35 @@ export interface Transfer {
     asset: string;
     amount: string;
     chain?: string;
+    payment_instrument?: { chain?: string; address?: string };
+    authorized_at?: string;
   };
   destination: {
     asset: string;
     amount: string;
     chain?: string;
     country?: string;
+    /**
+     * Receiving wallet address.
+     * @remarks Documented in the Harbor guides only.
+     */
+    address?: string;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    address_memo?: string | null;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_name?: string;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_receiving_wallet_type?: string | null;
+    /**
+     * @remarks Documented in the Harbor guides only.
+     */
+    beneficiary_institution_name?: string | null;
     payout_instrument?: PayoutInstrument;
     beneficiary_info?: BeneficiaryInfo;
     is_self_transfer?: boolean;
@@ -540,10 +761,27 @@ export interface Transfer {
     | OnRampWireInstructions
     | OnChainInstructions
     | Record<string, unknown>;
+  /**
+   * Deposit account transfers only.
+   * @remarks Documented in the Harbor guides only.
+   */
+  origin?: { customer_deposit_account_id?: string };
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
   rfi_link?: string;
+  /**
+   * Deadline for sending the crypto. Use this one, not the quote's deadline: it is 10 minutes earlier.
+   * @remarks Documented in the Harbor guides only.
+   */
+  crypto_pay_in_expired_at?: string | null;
   commission: { percentage: string; amount: string };
   fees: TransferFee[];
   receipt: TransferReceipt;
+  /**
+   * The keys `_system`, `payment_authorization` and `cko_payment` are reserved by Harbor.
+   * @remarks Sources disagree: the API reference types this as a string in responses, but as an object in requests.
+   */
   meta_data: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
@@ -555,45 +793,270 @@ export interface TransferResponse {
 
 // ─── Webhook Types ────────────────────────────────────────────────────────────
 
-export type WebhookEventType =
+/** Patterns accepted in `notification_types`. They never appear as the `event` of a delivered webhook. */
+export type WebhookEventWildcard =
   | "*"
+  | "customer.*"
+  | "customer_onboarding.*"
+  | "transfer.*"
+  | "transfer.sub_status.*"
+  | "deposit_account.*"
+  | "bank_account.*"
+  | "wallet.*"
+  | "balance_account.*"
+  | "balance.*"
+  | "payment_intent.*"
+  | "settlement.*"
+  | "settlement_setting.*";
+
+/** `event` of a customer webhook. Open to new `customer.` events, which carry the same payload. */
+export type CustomerEventType =
+  | "customer.agreement.accepted"
+  | "customer.agreement.update_required"
   | "customer.kyc.verifying"
   | "customer.kyc.verified"
-  | "customer.kyc.revoked"
   | "customer.kyc.rejected"
   | "customer.kyc.declined"
-  | "transfer.status.completed"
-  | "transfer.status.expired"
-  | "transfer.status.on_hold"
+  | "customer.kyc.revoked"
+  | "customer.kyc_level.changed"
+  | "customer.rfi.raised"
+  | "customer.rfi.resolved"
+  | (`customer.${string}` & {});
+
+/** `event` of a transfer webhook. Open to new `transfer.` events, which carry the same payload. */
+export type TransferEventType =
+  | "transfer.deposit.created"
+  | "transfer.source_received"
+  | "transfer.source_authorized"
   | "transfer.status.pending_harbor"
+  | "transfer.status.pending_external"
+  | "transfer.status.on_hold"
+  | "transfer.status.request_for_information"
+  | "transfer.status.completed"
   | "transfer.status.rejected"
-  | "wallet.balance.updated";
+  | "transfer.status.expired"
+  | "transfer.status.refunded"
+  | "transfer.status.cancelled"
+  | "transfer.sub_status.awaiting_settlement"
+  | "transfer.sub_status.cpn_rfi"
+  | "transfer.sub_status.cpn_rfi_submitted"
+  | "transfer.sub_status.pending_sender_info"
+  | "transfer.sub_status.awaiting_customer_authorization"
+  | (`transfer.${string}` & {});
+
+/*
+ * Where the event names come from:
+ * - API reference only: customer.agreement.update_required, transfer.source_received, transfer.source_authorized,
+ *   transfer.status.pending_external, transfer.status.cancelled, transfer.sub_status.pending_sender_info,
+ *   transfer.sub_status.awaiting_customer_authorization, and every balance_account, balance, payment_intent, settlement
+ *   and settlement_setting event, with their wildcards.
+ * - Harbor guides only: customer_onboarding.rejected, which is retired.
+ * - Both: all the others.
+ */
+/** Event names and wildcards for `notification_types`. Any other string is accepted too. */
+export type WebhookEventType =
+  | WebhookEventWildcard
+  | CustomerEventType
+  | "customer_onboarding.submitted"
+  | "customer_onboarding.action_required"
+  | "customer_onboarding.verified"
+  | "customer_onboarding.declined"
+  | "customer_onboarding.failed"
+  /** @deprecated Retired by Harbor and never sent. Use `customer_onboarding.declined` and `.action_required`. */
+  | "customer_onboarding.rejected"
+  | TransferEventType
+  | "deposit_account.activated"
+  | "deposit_account.failed"
+  | "deposit_account.disabled"
+  | "bank_account.micro_deposit.received"
+  | "wallet.balance.updated"
+  | "balance_account.activated"
+  | "balance_account.unavailable"
+  | "balance.topped_up"
+  | "balance.refunded"
+  | "balance.returned"
+  | "balance.debited"
+  | "balance.crypto_deposit.updated"
+  | "payment_intent.status.pending_harbor"
+  | "payment_intent.status.on_hold"
+  | "payment_intent.status.request_for_information"
+  | "payment_intent.status.completed"
+  | "payment_intent.status.expired"
+  | "payment_intent.status.pending_broadcast_confirmation"
+  | "payment_intent.status.reject"
+  | "settlement.status.held"
+  | "settlement.status.completed"
+  | "settlement.status.rejected"
+  | "settlement.status.failed"
+  | "settlement_setting.disabled"
+  | (string & {});
+
+/** Body of a `customer.*` webhook: the {@link Customer} fields plus `event` and `kyc_level`. */
+export interface CustomerWebhookEvent extends Omit<Customer, "agreement_link"> {
+  event: CustomerEventType;
+  /** Can be `null`, unlike {@link Customer.agreement_link}: Harbor's example shows that for a signed agreement. */
+  agreement_link?: string | null;
+  /**
+   * Individuals only. Can still be `null` on `customer.kyc.verified`: the level then follows in
+   * `customer.kyc_level.changed`.
+   * @remarks Documented in the Harbor guides only.
+   */
+  kyc_level?: number | null;
+}
+
+/**
+ * Body of a `transfer.*` webhook: the {@link Transfer} fields plus `event`.
+ *
+ * `on_behalf_of` and `fees` are optional here because Harbor's example payload has neither.
+ */
+export interface TransferWebhookEvent extends Omit<Transfer, "on_behalf_of" | "fees"> {
+  event: TransferEventType;
+  on_behalf_of?: string;
+  fees?: TransferFee[];
+}
+
+/** Body of a `bank_account.micro_deposit.received` webhook. It has no `uuid`. */
+export interface MicroDepositReceivedEvent {
+  object: "bank_test_deposit";
+  event: "bank_account.micro_deposit.received";
+  account_number: string;
+  /** Decimal string, e.g. `"0.24"`. */
+  amount: string;
+  currency: string;
+  description: string | null;
+  received_at: string | null;
+  crb_ach_transaction_id: number | null;
+  customer_id: string | null;
+}
+
+/** Any webhook whose payload Harbor does not document. Check the fields before you use them. */
+export interface UnknownWebhookEvent {
+  event: string;
+  [field: string]: unknown;
+}
+
+/*
+ * No payload is documented for these events, so they arrive as UnknownWebhookEvent: customer_onboarding.*,
+ * deposit_account.*, wallet.balance.updated, balance_account.*, balance.*, payment_intent.*, settlement.* and
+ * settlement_setting.*. Each gets its own member once Harbor documents its payload.
+ */
+/**
+ * Body of a webhook. There is no envelope: the resource's fields sit at the top level, next to `event`.
+ *
+ * Comparing `event` does not rule out {@link UnknownWebhookEvent}. Narrow with `isCustomerEvent`, `isTransferEvent` or
+ * `isWebhookEvent` instead.
+ */
+export type WebhookEvent =
+  | CustomerWebhookEvent
+  | TransferWebhookEvent
+  | MicroDepositReceivedEvent
+  | UnknownWebhookEvent;
+
+/** The {@link WebhookEvent} member that carries the event `Name`. */
+export type WebhookEventOf<Name extends string> = Name extends CustomerEventType
+  ? CustomerWebhookEvent & { event: Name }
+  : Name extends TransferEventType
+    ? TransferWebhookEvent & { event: Name }
+    : Name extends MicroDepositReceivedEvent["event"]
+      ? MicroDepositReceivedEvent
+      : UnknownWebhookEvent & { event: Name };
 
 export interface WebhookSubscription {
+  /**
+   * @remarks Documented in the Harbor guides only.
+   */
+  id?: number;
   uuid: string;
   name: string;
   endpoint: string;
   enabled: boolean;
   notification_types: string[];
+  /** Set by OwlPay only. When `true`, nothing is delivered to this subscription. */
   restricted: boolean;
+  /**
+   * Secret for `verifyWebhookSignature` and `parseWebhookEvent`. Returned by `webhooks.create`: store it then, and never
+   * log it.
+   * @remarks Documented in the Harbor guides only.
+   */
+  callback_secret?: string;
   created_at: string;
   updated_at: string;
 }
 
 export interface CreateSubscriptionRequest {
+  /** Not documented on create, where Harbor assigns the name itself. Rename with `webhooks.update`. */
   name?: string | undefined;
+  /** Public HTTPS URL that answers POST requests with a 2xx. */
   endpoint: string;
-  notification_types: WebhookEventType[];
+  /**
+   * Event names or wildcards. Leave it out to receive everything (`["*"]`).
+   * @remarks Sources disagree: optional in the API reference, required in the Harbor guides.
+   */
+  notification_types?: WebhookEventType[] | undefined;
+}
+
+/** Body of `PUT /api/v1/notifications/subscriptions/{uuid}`. Harbor needs both fields every time. */
+export interface UpdateSubscriptionRequest {
+  /** Max 255 characters. */
+  name: string;
+  enabled: boolean;
+}
+
+/** Query parameters for `GET /api/v1/notifications/subscriptions`. */
+export interface ListSubscriptionsParams {
+  /**
+   * Page number, starting at 1. Page size is set by the server.
+   * @remarks Documented in the Harbor guides only.
+   */
+  page?: number | undefined;
+}
+
+/** One page of webhook subscriptions. "Simple" pagination: no `meta.last_page` or `meta.total`. */
+export interface WebhookSubscriptionPage extends Paginated<WebhookSubscription> {
+  links: PageLinks & { last: string | null };
+  meta: PageMeta & { path: string; current_page_url?: string };
 }
 
 // ─── Faucet Types ─────────────────────────────────────────────────────────────
 
+export type FaucetCurrency = "USDC" | "USDT";
+
+/** Body of `faucet.claim`. */
+export interface ClaimFaucetRequest {
+  /** `USDT` is only available on `ethereum`. */
+  currency: FaucetCurrency;
+  /** `ethereum`, `polygon`, `arbitrum`, `avalanche`, `optimism`, `base`, `solana` or `stellar` (all testnets). */
+  chain: string;
+  address: string;
+  /** Decimal string from `0.01` to `500.00`, with at most 2 decimals. */
+  amount: string;
+  /** Memo, only for a shared or custodial address that needs one. */
+  address_tag?: string | undefined;
+}
+
+/** Response of `faucet.claim`. Harbor sends these fields at the top level, without `data`. */
+export interface ClaimFaucetResponse {
+  chain: string;
+  currency: FaucetCurrency;
+  address: string;
+  amount: string;
+  daily_used: string;
+  daily_remaining: string;
+  daily_limit: string;
+  /** Tracks the payout. On EVM chains it is the transaction hash. */
+  reference_id: string;
+}
+
+/** Body of the deprecated `faucet.claimUsdc`. */
 export interface FaucetRequest {
   chain: string;
   address: string;
   amount: string;
+  /** Memo, only for a shared or custodial address that needs one. */
+  address_tag?: string | undefined;
 }
 
+/** Response of the deprecated `faucet.claimUsdc`. Harbor sends these fields at the top level, without `data`. */
 export interface FaucetResponse {
   chain: string;
   address: string;
@@ -606,6 +1069,19 @@ export interface FaucetResponse {
 
 // ─── Transfer Request ─────────────────────────────────────────────────────────
 
+/** Beneficiary details sent in {@link CreateTransferRequest}. */
+export interface CreateTransferBeneficiaryInfo
+  extends Omit<BeneficiaryInfo, "beneficiary_address"> {
+  beneficiary_address: Omit<BeneficiaryInfo["beneficiary_address"], "city"> & {
+    /** Not required on every route: check `quotes.getRequirements()`. */
+    city?: string;
+  };
+}
+
+/**
+ * Body for `POST /api/v2/transfers`. The fields to send depend on the quote: read them from
+ * `quotes.getRequirements()`. Fields that the quote does not list are rejected with `422` (code `2005`).
+ */
 export interface CreateTransferRequest {
   quote_id: string;
   on_behalf_of: string;
@@ -613,11 +1089,16 @@ export interface CreateTransferRequest {
   source?: {
     payment_instrument?: PaymentInstrument;
   };
+  /** Harbor requires it. */
   destination?: {
     payout_instrument?: PayoutInstrument;
-    beneficiary_info?: BeneficiaryInfo;
+    beneficiary_info?: CreateTransferBeneficiaryInfo;
     is_self_transfer?: boolean;
     transfer_purpose?: TransferPurpose;
+    /** Type of the wallet that receives an on-ramp. */
+    beneficiary_receiving_wallet_type?: string | undefined;
+    /** Institution that holds the wallet that receives an on-ramp. */
+    beneficiary_institution_name?: string | undefined;
     /**
      * Optional payment reference for the payout, such as an invoice number. Not an identifier: never derive
      * `application_transfer_uuid` from it.
@@ -629,7 +1110,43 @@ export interface CreateTransferRequest {
      */
     payment_reference?: string;
   };
+  recipient_id?: string | undefined;
+  compliance_document_ids?: string[] | undefined;
+  /**
+   * Off-ramp and swap only. Blockchain address that pre-fills the refund address if the transfer fails later. It never
+   * triggers a refund by itself.
+   */
+  refund_address?: string | undefined;
+  /** Where to send the customer after they bind a debit card for the payout. */
+  card_binding?:
+    | {
+        success_url: string;
+        failure_url: string;
+      }
+    | undefined;
   meta_data?: Record<string, unknown> | undefined;
+}
+
+/** Query parameters for `GET /api/v2/transfers`. Undefined values are not sent. The page size is fixed. */
+export interface ListTransfersParams {
+  /**
+   * @remarks Sources disagree: the API reference filter does not list every status that the Harbor guides define (such
+   * as `pending_external`).
+   */
+  status?: TransferStatus | undefined;
+  type?: "on-ramp" | "off-ramp" | "swap" | undefined;
+  /** Transfers created on or after this date (`YYYY-MM-DD`). */
+  created_from?: string | undefined;
+  /** Transfers created on or before this date (`YYYY-MM-DD`). */
+  created_to?: string | undefined;
+  /**
+   * Exact match. Use it after a timeout to check whether a create was accepted: an empty list means no such transfer.
+   */
+  application_transfer_uuid?: string | undefined;
+  /** Customer uuid (`cus_...`). A customer that is not yours returns an empty list. */
+  on_behalf_of?: string | undefined;
+  /** Page number, starting at 1. */
+  page?: number | undefined;
 }
 
 // ─── Withdrawal Settings ──────────────────────────────────────────────────────
@@ -654,8 +1171,15 @@ export interface WithdrawalSetting {
 
 // ─── Commission Types ─────────────────────────────────────────────────────────
 
+/**
+ * Commission input, usable as `QuoteRequest.commission`. Responses return commissions as decimal strings instead.
+ *
+ * @remarks Sources disagree: the Harbor guides type both values as strings, the API reference as numbers.
+ */
 export interface CommissionConfig {
+  /** 0 to 100, so `1.05` means 1.05%. Sent as a JSON number. */
   percentage: number;
+  /** Fixed fee, 0 or more. Sent as a JSON number. Round it to the asset's precision before passing it. */
   amount: number;
 }
 
@@ -705,13 +1229,13 @@ export interface Paginated<T> {
 }
 
 /**
- * Older, looser page type. Prefer {@link Paginated}, which always has `links` and `meta`.
+ * Older, looser page type. Prefer {@link Paginated}, which always has `links` and `meta` and is assignable to this.
  */
 export interface PaginatedResponse<T> {
   data: T[];
   links?: {
     first: string | null;
-    last: string | null;
+    last?: string | null;
     prev: string | null;
     next: string | null;
   };
@@ -720,7 +1244,7 @@ export interface PaginatedResponse<T> {
     per_page: number;
     from: number | null;
     to: number | null;
-    path: string;
+    path?: string;
     last_page?: number | null;
     total?: number | null;
     links?: PageMetaLink[];

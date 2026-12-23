@@ -1,5 +1,6 @@
 import { describe, test, expect, mock, beforeEach } from 'bun:test';
 import type { OwlPayClient } from '../src/client.ts';
+import type { FaucetResponse } from '../src/types.ts';
 import { CustomersService } from '../src/services/customers.service.ts';
 import { BankAccountsService } from '../src/services/bank-accounts.service.ts';
 import { CardsService } from '../src/services/cards.service.ts';
@@ -606,15 +607,6 @@ describe('WalletsService', () => {
       expect(body).toEqual(data);
     });
 
-    test('supports updating meta_data field', async () => {
-      const data = { meta_data: { env: 'test', version: 2 } };
-      await service.update('wlt_abc', data);
-
-      const [url, body] = mocks.mockPatch.mock.calls[0] as [string, unknown];
-      expect(url).toBe('/api/v1/wallets/wlt_abc');
-      expect(body).toEqual(data);
-    });
-
     test('returns the value resolved by the client', async () => {
       const fakeResponse = { data: { uuid: 'wlt_123', description: 'Updated description' } };
       mocks.mockPatch.mockImplementation(() => Promise.resolve(fakeResponse));
@@ -1111,8 +1103,8 @@ describe('FaucetService', () => {
     });
 
     test('calls POST /api/v1/applications/faucet/usdc with the request body', async () => {
-      const req = { wallet_uuid: 'wlt_abc', amount: 500 };
-      await service.claimUsdc(req as never);
+      const req = { chain: 'ethereum', address: '0xabc', amount: '100.00' };
+      await service.claimUsdc(req);
 
       expect(mocks.mockPost.mock.calls.length).toBe(1);
       const [url, body] = mocks.mockPost.mock.calls[0] as [string, unknown];
@@ -1120,9 +1112,9 @@ describe('FaucetService', () => {
       expect(body).toEqual(req);
     });
 
-    test('calls the faucet endpoint with a different wallet UUID', async () => {
-      const req = { wallet_uuid: 'wlt_xyz', amount: 100 };
-      await service.claimUsdc(req as never);
+    test('sends address_tag', async () => {
+      const req = { chain: 'stellar', address: 'GABC', amount: '0.01', address_tag: 'memo-1' };
+      await service.claimUsdc(req);
 
       const [url, body] = mocks.mockPost.mock.calls[0] as [string, unknown];
       expect(url).toBe('/api/v1/applications/faucet/usdc');
@@ -1130,15 +1122,24 @@ describe('FaucetService', () => {
     });
 
     test('returns the value resolved by the client', async () => {
-      const fakeResponse = { data: { transaction_uuid: 'txn_faucet_001', amount: 500 } };
-      mocks.mockPost.mockImplementation(() => Promise.resolve(fakeResponse));
+      const response: FaucetResponse = {
+        chain: 'ethereum',
+        address: '0xabc',
+        amount: '100.00',
+        daily_used: '100.00',
+        daily_remaining: '400.00',
+        daily_limit: '500.00',
+        circle_payout_id: 'payout_1',
+      };
+      mocks.mockPost.mockImplementation(() => Promise.resolve(response));
 
-      const result = await service.claimUsdc({ wallet_uuid: 'wlt_abc', amount: 500 } as never);
-      expect<unknown>(result).toEqual(fakeResponse);
+      const result = await service.claimUsdc({ chain: 'ethereum', address: '0xabc', amount: '100.00' });
+      expect(result).toEqual(response);
+      expect(result.circle_payout_id).toBe('payout_1');
     });
 
     test('does not call get, patch, or delete', async () => {
-      await service.claimUsdc({ wallet_uuid: 'wlt_abc', amount: 100 } as never);
+      await service.claimUsdc({ chain: 'ethereum', address: '0xabc', amount: '1' });
 
       expect(mocks.mockGet.mock.calls.length).toBe(0);
       expect(mocks.mockPatch.mock.calls.length).toBe(0);

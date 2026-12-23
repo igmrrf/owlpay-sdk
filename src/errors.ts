@@ -15,7 +15,7 @@ interface OwlPayAPIErrorInit extends OwlPayErrorInit {
 }
 
 /**
- * Base class of every error thrown for a failed request.
+ * Base class of every error thrown for a failed request or a rejected webhook.
  * Check the subclasses with `instanceof` to tell API responses, timeouts and network failures apart.
  */
 export class OwlPayError extends Error {
@@ -97,6 +97,30 @@ export class OwlPayNetworkError extends OwlPayError {
   constructor(message: string, init?: OwlPayErrorInit) {
     super(message, init);
     this.name = 'OwlPayNetworkError';
+  }
+}
+
+/** Why `parseWebhookEvent` rejected a webhook. */
+export type WebhookErrorReason =
+  | 'malformed_header'
+  | 'signature_mismatch'
+  | 'timestamp_outside_tolerance'
+  | 'invalid_json';
+
+/** `parseWebhookEvent` rejected a webhook. Do not process it; `reason` tells why. */
+export class OwlPayWebhookError extends OwlPayError {
+  /**
+   * - `malformed_header`: the `harbor-signature` header is missing, or is not `t=<timestamp>,v1=<hex>`.
+   * - `signature_mismatch`: wrong secret, or the body is not the raw body that was signed.
+   * - `timestamp_outside_tolerance`: the signature is valid, but older or newer than `toleranceSeconds` allows.
+   * - `invalid_json`: the signature is valid, but the body is not a JSON object with an `event` name.
+   */
+  declare reason: WebhookErrorReason;
+
+  constructor(message: string, init: { reason: WebhookErrorReason; cause?: unknown }) {
+    super(message, init);
+    this.name = 'OwlPayWebhookError';
+    this.reason = init.reason;
   }
 }
 

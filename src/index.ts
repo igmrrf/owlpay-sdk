@@ -5,12 +5,22 @@ export {
   OwlPayRateLimitError,
   OwlPayTimeoutError,
   OwlPayNetworkError,
+  OwlPayWebhookError,
 } from './errors.ts';
+export type { WebhookErrorReason } from './errors.ts';
 export { OwlPayClient } from './client.ts';
 export type { OwlPayClientOptions } from './client.ts';
+export type { FileInput } from './file-input.ts';
 export { paginate, collectAll, toQueryParams } from './pagination.ts';
 export type { QueryValue } from './pagination.ts';
-export { verifyWebhookSignature } from './verify-webhook.ts';
+export {
+  verifyWebhookSignature,
+  parseWebhookEvent,
+  isWebhookEvent,
+  isCustomerEvent,
+  isTransferEvent,
+} from './verify-webhook.ts';
+export type { VerifyWebhookOptions } from './verify-webhook.ts';
 export { CustomersService } from './services/customers.service.ts';
 export { BankAccountsService } from './services/bank-accounts.service.ts';
 export { CardsService } from './services/cards.service.ts';

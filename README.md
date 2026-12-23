@@ -34,8 +34,9 @@ const { data: customer } = await sdk.customers.create({
 
 // Get a quote
 const { data: quotes } = await sdk.quotes.create({
-  source: { asset: 'USDC', amount: 100 },
-  destination: { country: 'NG', asset: 'NGN' },
+  source: { country: 'US', chain: 'ethereum', asset: 'USDC', amount: 100, type: 'individual' },
+  destination: { country: 'NG', asset: 'NGN', type: 'individual' },
+  on_behalf_of: customer.uuid,
 });
 
 // Create a transfer
@@ -43,6 +44,8 @@ const { data: transfer } = await sdk.transfers.create({
   quote_id: quotes[0]!.id,
   on_behalf_of: customer.uuid,
   application_transfer_uuid: crypto.randomUUID(),
+  source: { payment_instrument: { address: '0xYourWallet' } },
+  destination: { /* beneficiary and payout details: see "Quote requirements" */ },
 });
 ```
 
@@ -62,11 +65,11 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
 | `sdk.bankAccounts` | Link bank accounts via widget |
 | `sdk.cards` | Bind and manage debit cards |
-| `sdk.wallets` | Create and manage crypto wallets |
+| `sdk.wallets` | Create, list and update crypto wallets |
 | `sdk.quotes` | Get transfer quotes |
 | `sdk.transfers` | Initiate and track transfers |
 | `sdk.webhooks` | Manage webhook subscriptions |
-| `sdk.faucet` | Claim test USDC (sandbox only) |
+| `sdk.faucet` | Claim test USDC or USDT (sandbox only) |
 
 ## Customers
 
@@ -107,6 +110,61 @@ Some Customer fields differ between OwlPay's API reference and its guides, so th
 - `first_name`, `last_name` and `birth_date` are `null` or absent for business customers.
 - `birth_date` is optional on create. The guides say individuals must send it; the reference says only KYC-delegated applications need it.
 
+## Wallets
+
+```ts
+const { data: wallet } = await sdk.wallets.create({
+  chain: 'ethereum',
+  description: 'Treasury',
+  application_reference_id: 'wallet-001',
+});
+
+// Send both fields every time: Harbor clears the one you leave out to null
+await sdk.wallets.update(wallet.uuid, {
+  description: 'Main treasury',
+  application_reference_id: wallet.application_reference_id,
+});
+
+// Every wallet, page by page
+for await (const w of sdk.wallets.iterate()) {
+  console.log(w.uuid, w.address);
+}
+```
+
+`meta_data` can only be set on create. `update` still accepts it so that existing code compiles, but does not send it.
+
+## Test funds
+
+`sdk.faucet.claim` sends testnet USDC or USDT to an address. It works in the sandbox only:
+
+```ts
+const claim = await sdk.faucet.claim({
+  currency: 'USDC',
+  chain: 'ethereum',
+  address: wallet.address,
+  amount: '100.00',
+});
+console.log(claim.reference_id, claim.daily_remaining); // top-level fields, no `data`
+```
+
+`amount` is a string from `0.01` to `500.00` with at most 2 decimals. Each application gets 500 per chain and currency per day, reset at midnight UTC; over that, the call throws an `OwlPayAPIError` with code `7001`. USDT is only available on `ethereum`. `sdk.faucet.claimUsdc` still works but is deprecated.
+
+## Quotes
+
+`sdk.quotes.create` returns one quote per payment method. Set either `source.amount` or `destination.amount`, not both.
+
+- OwlPay requires `source.country`, `source.type` and `destination.type`. The SDK keeps them optional in 1.x so that existing code compiles.
+- Request amounts are numbers. Response amounts and rates are decimal strings, and the SDK never parses them.
+- With `on_behalf_of`, each quote has `customer_limits`. A `*_limit` of `0` means no limit, so check it before the matching `*_remaining`:
+
+```ts
+const limits = quotes[0]!.customer_limits;
+const hasDailyLimit = limits !== undefined && Number(limits.daily_limit) !== 0;
+if (hasDailyLimit) console.log(limits.daily_remaining);
+```
+
+- `payment_method` and the fee `type` are open unions: OwlPay can return values that the SDK does not list.
+
 ## Quote requirements
 
 Before creating a transfer, call `getRequirements` with the quote ID to retrieve a JSON Schema describing exactly which fields are required for that corridor:
@@ -114,13 +172,68 @@ Before creating a transfer, call `getRequirements` with the quote ID to retrieve
 ```ts
 const schema = await sdk.quotes.getRequirements(quotes[0]!.id);
 // schema is a JSON Schema Draft 2020-12 object — validate your transfer payload against it
+console.log(schema.title);    // route name, e.g. 'HK_WIRE'
+console.log(schema.required); // e.g. ['quote_id', 'source', 'destination', ...]
+
+const destination = schema.properties?.destination?.properties ?? {};
+const acceptsReference = 'payment_reference' in destination;
 ```
+
+The return type is `QuoteRequirements`. Keywords it does not name are typed `unknown`.
+
+## Transfers
+
+The fields to send depend on the quote. This is an off-ramp that pays out by wire:
+
+```ts
+await sdk.transfers.create({
+  quote_id: quotes[0]!.id,
+  on_behalf_of: customer.uuid,
+  application_transfer_uuid: crypto.randomUUID(),
+  source: { payment_instrument: { address: '0xYourWallet' } }, // or { wallet_uuid } where the schema allows it
+  destination: {
+    beneficiary_info: {
+      beneficiary_name: 'Chan Tai Man',
+      beneficiary_dob: '1990-01-01',
+      beneficiary_id_doc_number: 'A1234567',
+      beneficiary_address: { street: '1 Example Road', city: 'Hong Kong', country: 'HK' },
+    },
+    payout_instrument: {
+      account_holder_name: 'CHAN TAI MAN',
+      bank_name: 'Example Bank',
+      account_number: '123456789012',
+      swift_code: 'HSBCHKHH',
+    },
+    transfer_purpose: 'FAMILY_MAINTENANCE',
+  },
+  refund_address: '0xYourWallet', // optional; never triggers a refund by itself
+});
+```
+
+`recipient_id`, `compliance_document_ids` and `card_binding: { success_url, failure_url }` are optional. OwlPay requires `destination`; the SDK keeps it optional in 1.x.
+
+List transfers one page at a time, or walk every page:
+
+```ts
+const { data: page, meta: pageMeta } = await sdk.transfers.list({ status: 'completed', type: 'off-ramp', page: 1 });
+
+for await (const item of sdk.transfers.iterate({ created_from: '2026-01-01', created_to: '2026-01-31' })) {
+  console.log(item.uuid, item.status);
+}
+
+// After a timeout, check whether the create was accepted: an empty array means there is no such transfer
+const matches = await sdk.transfers.listAll({ application_transfer_uuid: 'your-transfer-uuid' });
+```
+
+`list` filters: `status`, `type`, `created_from`, `created_to` (dates as `YYYY-MM-DD`, inclusive), `application_transfer_uuid`, `on_behalf_of` and `page`. The page size is fixed by OwlPay.
 
 ## Pagination
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers` also has `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers`, `sdk.wallets` and `sdk.transfers` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+
+A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 
 The same walker is exported for your own list calls:
 
@@ -130,59 +243,128 @@ import { paginate, collectAll } from 'owlpay-sdk';
 const items = await collectAll(paginate((p) => sdk.customers.list(p), { type: 'individual' }));
 ```
 
-`sdk.wallets.list()`, `sdk.wallets.getRecords()`, and `sdk.transfers.list()` accept optional pagination params:
+`sdk.wallets.list()` and `sdk.wallets.getRecords()` accept optional pagination params:
 
 ```ts
-const page1 = await sdk.wallets.list({ page: '1', per_page: '20' });
+const page1 = await sdk.wallets.list({ page: 1, per_page: 20 }); // strings work too
 const records = await sdk.wallets.getRecords(walletUuid, { page: '2', per_page: '50' });
-const transfers = await sdk.transfers.list({ page: '1', per_page: '10' });
 ```
 
-`sdk.webhooks.list()` returns a `PaginatedResponse<WebhookSubscription>` with `links` (first/last/prev/next) and `meta` (current_page, per_page, from, to) fields.
+`sdk.webhooks` has `list({ page })`, `iterate()` and `listAll()` too. Its pages have no `meta.last_page` or `meta.total`. A `Paginated<T>` can be passed wherever a `PaginatedResponse<T>` is expected.
+
+## Webhook subscriptions
+
+```ts
+// Leave notification_types out to receive every event
+const { data: subscription } = await sdk.webhooks.create({
+  endpoint: 'https://example.com/webhooks/owlpay',
+  notification_types: ['customer.*', 'transfer.status.completed'],
+});
+// Store subscription.callback_secret now: it verifies incoming webhooks. Never log it.
+
+// Rename, enable or disable. Harbor needs both fields every time.
+await sdk.webhooks.update(subscription.uuid, { name: 'Production events', enabled: false });
+
+// Every subscription, page by page
+for await (const { uuid, endpoint } of sdk.webhooks.iterate()) {
+  console.log(uuid, endpoint);
+}
+```
+
+`endpoint` and `notification_types` cannot be changed. Create a new subscription and delete the old one instead.
+
+`callback_secret` is documented in OwlPay's guides but not in its API reference, so it is typed as optional.
 
 ## Webhook verification
 
-Always verify incoming webhook payloads before processing. Signature verification confirms the request originated from OwlPay, but you should also implement idempotency (e.g. store processed event IDs) to guard against replay attacks.
+Verify every webhook before you process it. `parseWebhookEvent` checks the signature and returns a typed event, or throws an `OwlPayWebhookError`:
 
 ```ts
-import { verifyWebhookSignature } from 'owlpay-sdk';
+import express from 'express';
+import { isTransferEvent, isWebhookEvent, OwlPayWebhookError, parseWebhookEvent } from 'owlpay-sdk';
+import type { WebhookEvent } from 'owlpay-sdk';
 
-// IMPORTANT: You must use express.raw() (not express.json()) so that req.body
-// is the unparsed Buffer. Parsing the body before verification will break the
-// HMAC check.
-app.post('/webhooks/owlpay', express.raw({ type: '*/*' }), async (req, res) => {
-  const valid = await verifyWebhookSignature(
-    req.body,                                         // Buffer or string — must be raw
-    req.headers['harbor-signature'] as string,        // "t=<timestamp>,v1=<hex>"
-    process.env.OWLPAY_WEBHOOK_SECRET!,              // never log or hard-code this
-  );
+const app = express();
 
-  if (!valid) return res.status(401).end();
+// IMPORTANT: use express.raw(), not express.json(). The signature covers the raw body,
+// so parsing the body first breaks the check.
+app.post('/webhooks/owlpay', express.raw({ type: '*/*' }), async (req, res, next) => {
+  let event: WebhookEvent;
+  try {
+    event = await parseWebhookEvent(
+      req.body,                                   // Buffer or string, must be raw
+      req.headers['harbor-signature'] as string,  // "t=<timestamp>,v1=<hex>"
+      process.env.OWLPAY_WEBHOOK_SECRET!,         // the subscription's callback_secret; never log it
+      { toleranceSeconds: 300 },                  // reject webhooks signed more than 5 minutes ago
+    );
+  } catch (err) {
+    if (!(err instanceof OwlPayWebhookError)) return next(err);
+    console.warn('Webhook rejected:', err.reason);
+    return res.status(400).end();
+  }
 
-  const event = JSON.parse(req.body.toString());
-  // handle event.type ...
+  if (isTransferEvent(event)) {
+    console.log(event.uuid, event.status); // typed as a transfer
+  } else if (isWebhookEvent(event, 'bank_account.micro_deposit.received')) {
+    console.log(event.amount, event.currency);
+  }
   res.status(200).end();
 });
 ```
 
-The function uses `crypto.subtle.verify` (HMAC-SHA256), which is constant-time in compliant runtimes. Harbor signs `{timestamp}.{body}` and sends the result as `t=<timestamp>,v1=<hex>` in the `harbor-signature` header.
+`err.reason` is one of:
 
-### Webhook event types
+| Reason | Meaning |
+|--------|---------|
+| `malformed_header` | The `harbor-signature` header is missing, or is not `t=<timestamp>,v1=<hex>` |
+| `signature_mismatch` | Wrong secret, or the body is not the raw body that was signed |
+| `timestamp_outside_tolerance` | The signature is valid, but the timestamp is further from now than `toleranceSeconds` |
+| `invalid_json` | The signature is valid, but the body is not a JSON object with an `event` name |
 
-| Event type | Description |
-|------------|-------------|
-| `*` | Subscribe to all events |
-| `customer.kyc.verifying` | Customer KYC review started |
-| `customer.kyc.verified` | Customer KYC approved |
-| `customer.kyc.revoked` | Customer KYC revoked |
-| `customer.kyc.rejected` | Customer KYC rejected |
-| `customer.kyc.declined` | Customer KYC declined |
-| `transfer.status.completed` | Transfer successfully completed |
-| `transfer.status.expired` | Transfer expired before completion |
-| `transfer.status.on_hold` | Transfer placed on hold |
-| `transfer.status.pending_harbor` | Transfer awaiting Harbor processing |
-| `transfer.status.rejected` | Transfer rejected |
-| `wallet.balance.updated` | Wallet balance changed |
+If you only need a yes or no, `verifyWebhookSignature` takes the same arguments and returns a `Promise<boolean>`. Both compute one HMAC-SHA256 per request with `crypto.subtle` and compare it without stopping at the first difference. Harbor signs `{timestamp}.{body}`.
+
+### Old webhooks
+
+A valid signature does not expire, so anyone who captures a webhook can send it again. Pass `toleranceSeconds` to reject old ones. We recommend `300`. It is off by default.
+
+> **Note:** OwlPay does not document the unit of the timestamp `t`. The SDK assumes Unix seconds, which matches OwlPay's example. If `t` were in milliseconds, `toleranceSeconds` would reject every webhook, so check that a real sandbox webhook passes before you turn it on in production.
+
+### Duplicate deliveries
+
+Harbor can deliver the same webhook more than once. It retries when you do not answer with a 2xx within 10 seconds, so make the handler safe to run twice. Webhooks carry no delivery ID. To recognise one you have already processed, store a key made of `uuid`, `event` and, where present, `updated_at`. `bank_account.micro_deposit.received` has no `uuid`.
+
+### Event types
+
+The body has no envelope: the fields of the customer or transfer sit at the top level, next to `event`.
+
+| Guard | Events | Payload type |
+|-------|--------|--------------|
+| `isCustomerEvent(event)` | `customer.*` | `CustomerWebhookEvent`: the `Customer` fields plus `kyc_level` |
+| `isTransferEvent(event)` | `transfer.*` | `TransferWebhookEvent`: the `Transfer` fields |
+| `isWebhookEvent(event, name)` | The one event you name | The type for that event |
+| | Everything else | `UnknownWebhookEvent`: `event` is a `string`, other fields are `unknown` |
+
+Use the guards rather than `event.event === '...'`, which cannot rule out `UnknownWebhookEvent`. Only `event` is checked at runtime. The other fields are typed from OwlPay's documentation, not validated.
+
+`notification_types` accepts these names, and any other string:
+
+| Group | Events |
+|-------|--------|
+| Everything | `*` |
+| `customer.*` | `customer.agreement.accepted`, `customer.agreement.update_required`, `customer.kyc.verifying`, `customer.kyc.verified`, `customer.kyc.rejected`, `customer.kyc.declined`, `customer.kyc.revoked`, `customer.kyc_level.changed`, `customer.rfi.raised`, `customer.rfi.resolved` |
+| `customer_onboarding.*` | `customer_onboarding.submitted`, `customer_onboarding.action_required`, `customer_onboarding.verified`, `customer_onboarding.declined`, `customer_onboarding.failed` |
+| `transfer.*` | `transfer.deposit.created`, `transfer.source_received`, `transfer.source_authorized`, `transfer.status.pending_harbor`, `transfer.status.pending_external`, `transfer.status.on_hold`, `transfer.status.request_for_information`, `transfer.status.completed`, `transfer.status.rejected`, `transfer.status.expired`, `transfer.status.refunded`, `transfer.status.cancelled` |
+| `transfer.sub_status.*` | `transfer.sub_status.awaiting_settlement`, `transfer.sub_status.cpn_rfi`, `transfer.sub_status.cpn_rfi_submitted`, `transfer.sub_status.pending_sender_info`, `transfer.sub_status.awaiting_customer_authorization` |
+| `deposit_account.*` | `deposit_account.activated`, `deposit_account.failed`, `deposit_account.disabled` |
+| `bank_account.*` | `bank_account.micro_deposit.received` |
+| `wallet.*` | `wallet.balance.updated` |
+| `balance_account.*` | `balance_account.activated`, `balance_account.unavailable` |
+| `balance.*` | `balance.topped_up`, `balance.refunded`, `balance.returned`, `balance.debited`, `balance.crypto_deposit.updated` |
+| `payment_intent.*` | `payment_intent.status.pending_harbor`, `payment_intent.status.on_hold`, `payment_intent.status.request_for_information`, `payment_intent.status.completed`, `payment_intent.status.expired`, `payment_intent.status.pending_broadcast_confirmation`, `payment_intent.status.reject` |
+| `settlement.*` | `settlement.status.held`, `settlement.status.completed`, `settlement.status.rejected`, `settlement.status.failed` |
+| `settlement_setting.*` | `settlement_setting.disabled` |
+
+A rejected transfer sends `transfer.status.rejected`, but its `status` is `reject`.
 
 ## Error handling
 
@@ -259,6 +441,26 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `timeoutMs` now also covers reading the response body.
 - `body` is the raw text when an error response is not JSON. It was `{ message: statusText }`.
 - Timeouts and network failures throw `OwlPayTimeoutError` and `OwlPayNetworkError`. They were the runtime's own errors (`AbortError`, `TypeError`), and the original is now in `cause`.
+- `faucet.claimUsdc` is now typed as `Promise<FaucetResponse>`, which is what the API sends. It was typed as `Promise<{ data: FaucetResponse }>`, but `data` was always `undefined` at runtime. Replace `res.data.amount` with `res.amount`. The returned value has not changed.
+- `faucet.claimUsdc` is deprecated. Use `faucet.claim`, which also supports USDT.
+- `wallets.update` no longer sends `meta_data`, because OwlPay accepts it only on create. It now accepts `application_reference_id`, and `null` for both fields. OwlPay clears a field you leave out, so a call with only `meta_data` clears both.
+- `wallets.list` now returns `Paginated<Wallet>`, with `links` and `meta`, and accepts numbers as well as strings. Mocks, fallbacks and overrides that return only `data` must also return `links` and `meta`.
+- `links.last` and `meta.path` are optional on `PaginatedResponse`, because some endpoints leave them out. Code that reads them as always set needs an `undefined` check.
+- `cards.get` is deprecated and will be removed in 2.0.0, because OwlPay does not document it. Use `cards.list`.
+- `transfers.list` returns `Paginated<Transfer>`, with `links` and `meta`. Its filters are typed. Passing a `Record<string, string>` still compiles but is deprecated, and `per_page` has no effect. Mocks and overrides that return only `data` must also return `links` and `meta`.
+- `quotes.getRequirements` returns `QuoteRequirements`. It was `Record<string, unknown>`, and it is still indexable by any string.
+- `PaymentMethod` and `QuoteFee.type` are open unions with more members. An exhaustive `switch` over them needs a `default` branch, and a `Record<PaymentMethod, ...>` needs the new keys (or `Partial`).
+- `beneficiary_address.city` is optional in `CreateTransferRequest`, because some routes do not require it.
+- `QuoteRequest` now names more of Harbor's fields, such as `gas_fee_payer` and `source.funding`. A plain `string` variable no longer fits the ones with fixed values.
+- The low-level client accepts a `FormData` body, which it used to send as `{}`, and `responseType: 'bytes'`. See [Uploads and downloads](#uploads-and-downloads).
+- A `204` response resolves to `undefined`. It used to throw, because the empty body is not valid JSON.
+- `TransferStatus` and `TransferFee['type']` accept any string, because OwlPay can add values. `TransferStatus` also gains `pending_card_binding`. An exhaustive `switch` or `Record` over either type needs a default case.
+- `pending_customer_transfer_complete` and `pending_customer` are deprecated in `TransferStatus`. OwlPay does not document them, and 2.0.0 removes them.
+- `verifyWebhookSignature` checks the raw bytes of a `Uint8Array`. It used to decode them first, so a body with invalid UTF-8 failed the check.
+- `verifyWebhookSignature` throws a `TypeError` when the secret is not a non-empty string. It used `null` as the text `"null"`.
+- `WebhookEventType` accepts any string, because OwlPay can add events. An exhaustive `switch` or `Record` over it needs a default case.
+- `webhooks.list` returns a page type with `links` and `meta` always set. Mocks and overrides that return only `data` must add them.
+- `notification_types` is optional in `CreateSubscriptionRequest`, as in the API. Code that reads it from that type must handle `undefined`.
 
 ## Low-level client
 
@@ -269,6 +471,35 @@ const client = new OwlPayClient('key', 'sandbox', { timeoutMs: 10_000 }); // sam
 const data = await client.get<MyType>('/api/v1/some-endpoint');
 await client.post('/api/v1/resource', { field: 'value' });
 await client.put('/api/v1/resource/1', { field: 'value' });
+```
+
+### Uploads and downloads
+
+Pass a `FormData` body to send `multipart/form-data`. Idempotency keys, retries and errors work as they do for JSON:
+
+```ts
+import { readFile } from 'node:fs/promises';
+
+const form = new FormData();
+form.append('document_type', 'INVOICE');
+form.append('file', new Blob([await readFile('invoice.pdf')]), 'invoice.pdf'); // OwlPay checks the file extension
+await client.post(`/api/v1/customers/${customerUuid}/documents`, form);
+```
+
+`timeoutMs` includes the time to send the file, so raise it for large files on slow connections.
+
+Pass `responseType: 'bytes'` to `request` to get the response body as a `Uint8Array` instead of parsed JSON. Error responses still throw an `OwlPayAPIError`:
+
+```ts
+const pdf = await client.request('GET', `/api/v2/transfers/${transferUuid}/payment-confirmation`, undefined, {
+  responseType: 'bytes',
+});
+```
+
+A `204` response has no body, so it resolves to `undefined`:
+
+```ts
+await client.delete<void>(`/api/v1/wallets/${walletUuid}`);
 ```
 
 ## TypeScript
