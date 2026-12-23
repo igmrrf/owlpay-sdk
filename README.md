@@ -71,6 +71,9 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.transfers` | Initiate and track transfers |
 | `sdk.webhooks` | Manage webhook subscriptions |
 | `sdk.faucet` | Claim test USDC or USDT (sandbox only) |
+| `sdk.lookups` | List accepted countries, subdivisions, industries, occupations, job titles and identity documents |
+| `sdk.recipients` | Save, list, update and delete payout destinations to reuse in transfers |
+| `sdk.application` | Get your application's name and status |
 
 ## Customers
 
@@ -260,6 +263,69 @@ const matches = await sdk.transfers.listAll({ application_transfer_uuid: 'your-t
 ```
 
 `list` filters: `status`, `type`, `created_from`, `created_to` (dates as `YYYY-MM-DD`, inclusive), `application_transfer_uuid`, `on_behalf_of` and `page`. The page size is fixed by OwlPay.
+
+## Lookups
+
+Lists of the values that OwlPay accepts, mostly for onboarding. They change over time, so read them instead of hard-coding the values:
+
+```ts
+const { data: { withdraw } } = await sdk.lookups.getSupportedSourceCountries(); // ['US', 'TW', ...]
+
+// Business onboarding
+const { data: industries } = await sdk.lookups.getIndustries('US'); // send the `value`, not the `label`
+const { data: jobTitles } = await sdk.lookups.getJobTitles();
+const { data: states } = await sdk.lookups.getSubdivisions('US');
+const { data: businessDocuments } = await sdk.lookups.getIdentityDocuments('US');
+
+// Graded individual onboarding
+const { data: occupations } = await sdk.lookups.getOccupations();
+const { data: servedStates } = await sdk.lookups.getIndividualSubdivisions('US');
+const { data: individualDocuments } = await sdk.lookups.getIndividualIdentityDocuments('US');
+```
+
+Countries are ISO 3166-1 alpha-2 codes. The two `getIndividual...` lists are narrower than the general ones: graded individual onboarding rejects values that are not in them. `getJobTitles` is documented in OwlPay's guides but not in its API reference.
+
+## Recipients
+
+A recipient is a saved payout destination. `payload` is a flat map of `destination.*` paths, the same fields that `sdk.quotes.getRequirements` lists for a transfer:
+
+```ts
+const { data: recipient } = await sdk.recipients.create({
+  name: 'Sam Rivera - SPEI', // unique within your application
+  payload: {
+    'destination.beneficiary_info.beneficiary_name': 'Sam Rivera',
+    'destination.beneficiary_info.beneficiary_address.country': 'MX',
+    'destination.payout_instrument.mx_clabe': '032180000118359719',
+    'destination.transfer_purpose': 'FAMILY_MAINTENANCE',
+    'destination.is_self_transfer': false,
+  },
+});
+
+// A payload replaces the saved one in full, so send every path. Leave it out to change only the name.
+await sdk.recipients.update(recipient.uuid, {
+  payload: { ...recipient.payload, 'destination.transfer_purpose': 'SALARY' },
+});
+
+// Every recipient, page by page
+for await (const { uuid, name } of sdk.recipients.iterate()) {
+  console.log(uuid, name);
+}
+
+await sdk.recipients.delete(recipient.uuid);
+```
+
+To pay a recipient, send its `uuid` as `recipient_id` in `sdk.transfers.create`. Fields you send in `destination` override the saved ones for that transfer.
+
+- OwlPay does not check the paths when you save a recipient. A misspelled path is saved without an error and never used.
+- A recipient is for one route: one country and one payment method. Save a separate recipient for each route.
+- `list({ page })`, `iterate()` and `listAll()` work as described in [Pagination](#pagination).
+
+## Application info
+
+```ts
+const { data: app } = await sdk.application.getInfo();
+console.log(app.name, app.is_active, app.is_fee_configured);
+```
 
 ## Pagination
 
