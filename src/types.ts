@@ -957,10 +957,21 @@ export interface BankWidgetResponse {
 }
 
 export interface LinkedBankAccount {
+  /** Send it as `linked_bank_account_id` when you create a transfer. */
   id: string;
   name: string;
-  type: "CHECKING" | "SAVINGS";
-  connection: {
+  type: "CHECKING" | "SAVINGS" | (string & {});
+  /** Last 4 digits of the account number. */
+  last4_digits: string;
+  /** Name of the bank. */
+  institution_name: string;
+  /** `CONNECTED` is the only documented value. With any other, the customer must reconnect the account. */
+  connection_status: "CONNECTED" | (string & {});
+  /**
+   * @deprecated Harbor does not document this object. It will be removed in 2.0.0. Use `institution_name` and
+   * `connection_status`.
+   */
+  connection?: {
     institution_name: string;
     status: "CONNECTED" | "DISCONNECTED" | "PENDING";
     is_syncing: boolean;
@@ -970,6 +981,18 @@ export interface LinkedBankAccount {
 
 export interface LinkedBankAccountsResponse {
   data: LinkedBankAccount[];
+}
+
+/** Confirms that a sync was started. Unlike most responses, it has no `data`. */
+export interface SyncBankAccountsResponse {
+  message: string;
+}
+
+/** Confirms that a bank account or a card was unlinked. */
+export interface UnlinkResponse {
+  message: string;
+  /** @remarks Sources disagree: a string in the schema of the API reference, always `null` in its text and the guides. */
+  data: null;
 }
 
 // ─── Card Types ───────────────────────────────────────────────────────────────
