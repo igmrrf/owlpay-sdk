@@ -22,6 +22,11 @@ export class CardsService {
     );
   }
 
+  /**
+   * Get one card.
+   * @deprecated Harbor does not document this endpoint. It will be removed in 2.0.0. Use {@link CardsService.list} and
+   * find the card by `uuid`.
+   */
   get(customerUuid: string, cardUuid: string): Promise<{ data: CustomerCard }> {
     return this.client.get<{ data: CustomerCard }>(
       `/api/v1/customers/${encodeURIComponent(customerUuid)}/cards/${encodeURIComponent(cardUuid)}`,

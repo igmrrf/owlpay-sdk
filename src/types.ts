@@ -299,6 +299,24 @@ export interface CreateWalletRequest {
   meta_data?: Record<string, unknown> | undefined;
 }
 
+/**
+ * Body of `PATCH /api/v1/wallets/{uuid}`. Harbor clears a field you leave out (or set to `undefined`) to `null`, so
+ * send both every time.
+ */
+export interface UpdateWalletRequest {
+  application_reference_id?: string | null | undefined;
+  description?: string | null | undefined;
+  /** @deprecated Not sent. Harbor accepts `meta_data` only when the wallet is created. Will be removed in 2.0.0. */
+  meta_data?: Record<string, unknown> | undefined;
+}
+
+/** Query params of `GET /api/v1/wallets`. */
+export interface ListWalletsParams {
+  /** Page number, starting at 1. */
+  page?: number | string | undefined;
+  per_page?: number | string | undefined;
+}
+
 export interface Wallet {
   uuid: string;
   chain: string;
@@ -588,12 +606,44 @@ export interface CreateSubscriptionRequest {
 
 // ─── Faucet Types ─────────────────────────────────────────────────────────────
 
+export type FaucetCurrency = "USDC" | "USDT";
+
+/** Body of `faucet.claim`. */
+export interface ClaimFaucetRequest {
+  /** `USDT` is only available on `ethereum`. */
+  currency: FaucetCurrency;
+  /** `ethereum`, `polygon`, `arbitrum`, `avalanche`, `optimism`, `base`, `solana` or `stellar` (all testnets). */
+  chain: string;
+  address: string;
+  /** Decimal string from `0.01` to `500.00`, with at most 2 decimals. */
+  amount: string;
+  /** Memo, only for a shared or custodial address that needs one. */
+  address_tag?: string | undefined;
+}
+
+/** Response of `faucet.claim`. Harbor sends these fields at the top level, without `data`. */
+export interface ClaimFaucetResponse {
+  chain: string;
+  currency: FaucetCurrency;
+  address: string;
+  amount: string;
+  daily_used: string;
+  daily_remaining: string;
+  daily_limit: string;
+  /** Tracks the payout. On EVM chains it is the transaction hash. */
+  reference_id: string;
+}
+
+/** Body of the deprecated `faucet.claimUsdc`. */
 export interface FaucetRequest {
   chain: string;
   address: string;
   amount: string;
+  /** Memo, only for a shared or custodial address that needs one. */
+  address_tag?: string | undefined;
 }
 
+/** Response of the deprecated `faucet.claimUsdc`. Harbor sends these fields at the top level, without `data`. */
 export interface FaucetResponse {
   chain: string;
   address: string;
@@ -705,13 +755,13 @@ export interface Paginated<T> {
 }
 
 /**
- * Older, looser page type. Prefer {@link Paginated}, which always has `links` and `meta`.
+ * Older, looser page type. Prefer {@link Paginated}, which always has `links` and `meta` and is assignable to this.
  */
 export interface PaginatedResponse<T> {
   data: T[];
   links?: {
     first: string | null;
-    last: string | null;
+    last?: string | null;
     prev: string | null;
     next: string | null;
   };
@@ -720,7 +770,7 @@ export interface PaginatedResponse<T> {
     per_page: number;
     from: number | null;
     to: number | null;
-    path: string;
+    path?: string;
     last_page?: number | null;
     total?: number | null;
     links?: PageMetaLink[];
