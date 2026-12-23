@@ -62,11 +62,11 @@ const production = createOwlPaySDK('key', 'production');
 | `sdk.customers` | Create, retrieve, list and delete customers; agreement links |
 | `sdk.bankAccounts` | Link bank accounts via widget |
 | `sdk.cards` | Bind and manage debit cards |
-| `sdk.wallets` | Create and manage crypto wallets |
+| `sdk.wallets` | Create, list and update crypto wallets |
 | `sdk.quotes` | Get transfer quotes |
 | `sdk.transfers` | Initiate and track transfers |
 | `sdk.webhooks` | Manage webhook subscriptions |
-| `sdk.faucet` | Claim test USDC (sandbox only) |
+| `sdk.faucet` | Claim test USDC or USDT (sandbox only) |
 
 ## Customers
 
@@ -107,6 +107,45 @@ Some Customer fields differ between OwlPay's API reference and its guides, so th
 - `first_name`, `last_name` and `birth_date` are `null` or absent for business customers.
 - `birth_date` is optional on create. The guides say individuals must send it; the reference says only KYC-delegated applications need it.
 
+## Wallets
+
+```ts
+const { data: wallet } = await sdk.wallets.create({
+  chain: 'ethereum',
+  description: 'Treasury',
+  application_reference_id: 'wallet-001',
+});
+
+// Send both fields every time: Harbor clears the one you leave out to null
+await sdk.wallets.update(wallet.uuid, {
+  description: 'Main treasury',
+  application_reference_id: wallet.application_reference_id,
+});
+
+// Every wallet, page by page
+for await (const w of sdk.wallets.iterate()) {
+  console.log(w.uuid, w.address);
+}
+```
+
+`meta_data` can only be set on create. `update` still accepts it so that existing code compiles, but does not send it.
+
+## Test funds
+
+`sdk.faucet.claim` sends testnet USDC or USDT to an address. It works in the sandbox only:
+
+```ts
+const claim = await sdk.faucet.claim({
+  currency: 'USDC',
+  chain: 'ethereum',
+  address: wallet.address,
+  amount: '100.00',
+});
+console.log(claim.reference_id, claim.daily_remaining); // top-level fields, no `data`
+```
+
+`amount` is a string from `0.01` to `500.00` with at most 2 decimals. Each application gets 500 per chain and currency per day, reset at midnight UTC; over that, the call throws an `OwlPayAPIError` with code `7001`. USDT is only available on `ethereum`. `sdk.faucet.claimUsdc` still works but is deprecated.
+
 ## Quote requirements
 
 Before creating a transfer, call `getRequirements` with the quote ID to retrieve a JSON Schema describing exactly which fields are required for that corridor:
@@ -120,7 +159,9 @@ const schema = await sdk.quotes.getRequirements(quotes[0]!.id);
 
 Page-numbered list methods return a `Paginated<T>`: `{ data, links: { first, last?, prev, next }, meta: { current_page, per_page, from, to, last_page?, total?, path? } }`. `links.next` is `null` on the last page.
 
-`sdk.customers` also has `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+`sdk.customers` and `sdk.wallets` also have `iterate(params)` (an async iterator over every item) and `listAll(params)` (an array). They request `page=1, 2, ...` and stop when `links.next` is `null`, `meta.current_page` reaches `meta.last_page`, or a page is empty. They never assume a page size. API errors are thrown, not swallowed.
+
+A malformed page also stops the walk, without an error: `data` is not an array, `links.next` is missing, or `meta.current_page` is missing or is not the page that was requested. `listAll` then returns only the items read so far. If you must know that a list is complete, compare its length with `meta.total` from `list()`, on endpoints that send it.
 
 The same walker is exported for your own list calls:
 
@@ -133,12 +174,12 @@ const items = await collectAll(paginate((p) => sdk.customers.list(p), { type: 'i
 `sdk.wallets.list()`, `sdk.wallets.getRecords()`, and `sdk.transfers.list()` accept optional pagination params:
 
 ```ts
-const page1 = await sdk.wallets.list({ page: '1', per_page: '20' });
+const page1 = await sdk.wallets.list({ page: 1, per_page: 20 }); // strings work too
 const records = await sdk.wallets.getRecords(walletUuid, { page: '2', per_page: '50' });
 const transfers = await sdk.transfers.list({ page: '1', per_page: '10' });
 ```
 
-`sdk.webhooks.list()` returns a `PaginatedResponse<WebhookSubscription>` with `links` (first/last/prev/next) and `meta` (current_page, per_page, from, to) fields.
+`sdk.webhooks.list()` returns a `PaginatedResponse<WebhookSubscription>` with `links` (first/last/prev/next) and `meta` (current_page, per_page, from, to) fields. A `Paginated<T>` can be passed wherever a `PaginatedResponse<T>` is expected.
 
 ## Webhook verification
 
@@ -259,6 +300,12 @@ After a timeout, a network error or code `2004`, the request may still go throug
 - `timeoutMs` now also covers reading the response body.
 - `body` is the raw text when an error response is not JSON. It was `{ message: statusText }`.
 - Timeouts and network failures throw `OwlPayTimeoutError` and `OwlPayNetworkError`. They were the runtime's own errors (`AbortError`, `TypeError`), and the original is now in `cause`.
+- `faucet.claimUsdc` is now typed as `Promise<FaucetResponse>`, which is what the API sends. It was typed as `Promise<{ data: FaucetResponse }>`, but `data` was always `undefined` at runtime. Replace `res.data.amount` with `res.amount`. The returned value has not changed.
+- `faucet.claimUsdc` is deprecated. Use `faucet.claim`, which also supports USDT.
+- `wallets.update` no longer sends `meta_data`, because OwlPay accepts it only on create. It now accepts `application_reference_id`, and `null` for both fields. OwlPay clears a field you leave out, so a call with only `meta_data` clears both.
+- `wallets.list` now returns `Paginated<Wallet>`, with `links` and `meta`, and accepts numbers as well as strings. Mocks, fallbacks and overrides that return only `data` must also return `links` and `meta`.
+- `links.last` and `meta.path` are optional on `PaginatedResponse` (returned by `webhooks.list`), because some endpoints leave them out. Code that reads them as always set needs an `undefined` check.
+- `cards.get` is deprecated and will be removed in 2.0.0, because OwlPay does not document it. Use `cards.list`.
 
 ## Low-level client
 
